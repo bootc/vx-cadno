@@ -363,6 +363,11 @@ mechanism differs:
   - The lock is taken on a dedicated connection and released with
     `pg_advisory_unlock` on that same connection. A crashed replica's session
     ends and the lock releases automatically.
+  - The driver's own read and write timeouts are off, so a wait lasts as long as
+    the caller's deadline allows; a call with no deadline gets the request
+    timeout (`boundPostgresIO`). The driver does not notice cancellation, so a
+    cancelled wait is ended by closing the connection
+    (`waitPostgresAdvisoryLock`).
   - A process-local mutex serialises in-process callers first so they don't each
     tie up a blocked connection.
 - **MySQL or MariaDB** uses named locks via `GET_LOCK` / `RELEASE_LOCK` on a

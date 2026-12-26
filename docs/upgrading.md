@@ -165,6 +165,22 @@ changes. Stop every replica, then start beta2:
 The filesystem, SQLite, etcd and Redis backends are unaffected: their lock
 names do not carry the project's name.
 
+### PostgreSQL: the configured timeouts now apply in full
+
+On beta1, no exchange with PostgreSQL could last more than 10 seconds, whatever
+`sql_request_timeout_sec` and `sql_migration_timeout_sec` said. A start that
+queued for longer behind another replica's migration failed with `i/o timeout`,
+as did a request that waited longer for another replica's lock. Both now wait for
+as long as they are meant to: the migration timeout, and up to a minute for a
+lock.
+
+If you put `timeout` or `read_timeout` in the DSN to get round this, remove it. It
+[still caps every exchange](storage-backends/sql.md#postgresql-backend).
+
+If you raised `sql_request_timeout_sec` above 10, that value now takes effect. If
+you set it below 10, it now also limits logging in to the database, committing,
+and reading each row of a result, which had 10 seconds before.
+
 ### Kubernetes: the managed-by label and field managers
 
 What changes on the objects vx-cadno maintains in a cluster. See

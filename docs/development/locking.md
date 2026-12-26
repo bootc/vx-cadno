@@ -169,7 +169,8 @@ written separately.
   rather than a parked goroutine, which is what a stack dump will show.
 
   Since `MigrateService` applies no deadline it waits forever, announcing
-  itself once. Migrating a store onto itself is unsupported.
+  itself once (on PostgreSQL it fails after `sql_request_timeout_sec`; see rule
+  9). Migrating a store onto itself is unsupported.
 
   That is the behaviour of `MigrateService` called directly. On filesystem and
   SQLite, `vx-cadno-ctl migrate` does not reach it: since #275 the command
@@ -365,7 +366,8 @@ still guarantees nothing across replicas.
    exclude each other, so stop the server.
 
    `MigrateService` also inherits the caller's context with no `LockTimeout`,
-   so it waits indefinitely on a contended `bootstrap` lock (see
+   so it waits indefinitely on a contended `bootstrap` lock (on PostgreSQL,
+   for `sql_request_timeout_sec`, which bounds any call without a deadline; see
    [Tier 1](locking/tiers.md#tier-1-cluster-wide-named-locks-withlock)).
    Reaching that wait through `vx-cadno-ctl migrate` is no longer possible on a
    backend that supports a single running instance: the command takes the

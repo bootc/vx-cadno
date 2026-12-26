@@ -126,7 +126,8 @@ const AllowUnverifiedSourceFlag = "allow-unverified-source"
 // lock fall through to the same-host flock, so a migration and a booting server
 // on one host now exclude each other rather than racing. What that costs is
 // patience — MigrateService applies no timeout, so a contended lock waits
-// indefinitely (see docs/development/locking/tiers.md).
+// indefinitely, except on PostgreSQL, where it waits for the request timeout
+// (see docs/development/locking/tiers.md).
 const migrateLockName = "bootstrap"
 
 // MigrateService copies src to dst exactly like Migrate, but holds each

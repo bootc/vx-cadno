@@ -85,7 +85,8 @@ Notes:
     a lock it has already taken itself.
   - On a backend with distributed locking nothing refuses that: the
     destination's `bootstrap` lock waits for ever on the source's, which
-    `migrate` already holds, so interrupt it.
+    `migrate` already holds, so interrupt it. On PostgreSQL it fails by itself
+    after `sql_request_timeout_sec`.
 
   See [running a second process against a live
   store](../storage-backends.md#running-a-second-process-against-a-live-store).

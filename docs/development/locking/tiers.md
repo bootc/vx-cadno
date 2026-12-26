@@ -99,7 +99,7 @@ per-backend mechanism, key layouts and transaction and retry detail lives in
 | --- | --- | --- |
 | etcd | `concurrency.Mutex` under `<prefix>/locks/<name>` on a lease-backed session (30 s TTL) | Lease expires within the TTL, lock releases |
 | Redis/Valkey | `SET NX PX` with a per-acquisition random token; a heartbeat goroutine extends the TTL while held; unlock is a Lua compare-token-and-delete | Key expires within the TTL, lock releases |
-| PostgreSQL | `pg_advisory_lock` (session-level) on a dedicated pooled connection | Only when the server reaps the session — no TTL (see below) |
+| PostgreSQL | `pg_advisory_lock` (session-level) on a dedicated pooled connection, which is closed if the context ends first, since the driver does not notice cancellation | Only when the server reaps the session — no TTL (see below) |
 | MySQL/MariaDB | `GET_LOCK` on a dedicated connection, polled with a 1 s server-side wait so context cancellation is honoured | Only when the server reaps the session — no TTL (see below) |
 | SQLite, filesystem | No cross-node lock — `ErrDistributedLockingUnsupported` / no `Locker`. Same-host only: an exclusive `flock(2)` per lock name, under `<cadir>/locks/` or a `.<db>.locks/` directory beside the SQLite file (beside the *resolved* file: a DSN that reaches the database through a symlink locks at the target, so every spelling of one database shares one lock directory). These are also the backends the store-wide `store-instance` lock applies to, in the same directories, since they are the ones that support a single running instance | Kernel releases the lock when the descriptor closes or the holder dies — no stale lock, no TTL |
 | Overlay | Delegates to the base backend's `Locker`, then to its `SameHostLocker`; reports unsupported when the base has neither | as base |
@@ -251,7 +251,9 @@ applies no timeout at all — `MigrateService` inherits the caller's context,
 which carries no deadline and is not signal-cancellable (Ctrl-C ends the
 process through Go's default signal handling) — so a migration waits
 indefinitely on a contended `bootstrap` lock; interrupt it and stop the server
-rather than waiting. Since same-host locking landed that applies to the
+rather than waiting. PostgreSQL is the exception: there a call without a
+deadline is held to `sql_request_timeout_sec`, so the migration fails instead.
+Since same-host locking landed that applies to the
 filesystem and SQLite backends too, where the wait used to be no wait at all.
 
 Third, and specific to the same-host tier: the deadline bounds *waiting* for

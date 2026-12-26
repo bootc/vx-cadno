@@ -161,7 +161,9 @@ type SQLConfig struct {
 	// MySQL). Ignored by SQLite.
 	TLS *tls.Config
 
-	// RequestTimeout bounds each individual operation. Zero uses 10s.
+	// RequestTimeout bounds each individual operation. On PostgreSQL it also
+	// bounds every read and write that has no deadline (see boundPostgresIO).
+	// Zero uses 10s.
 	RequestTimeout time.Duration
 
 	// MigrationTimeout bounds a whole migration run, replacing RequestTimeout for
@@ -338,16 +340,20 @@ func openSQLDB(cfg SQLConfig, target sqliteTarget) (*sql.DB, schema.Dialect, err
 		}
 		return sqldb, sqlitedialect.New(), nil
 	case SQLPostgres:
-		connector, err := newPostgresConnector(pgdriver.WithDSN(cfg.DSN))
+		connector, err := newPostgresConnector(
+			// Before the DSN, so that a timeout given there still wins.
+			pgdriver.WithReadTimeout(0), pgdriver.WithWriteTimeout(0),
+			pgdriver.WithDSN(cfg.DSN))
 		if err != nil {
 			return nil, nil, err
 		}
+		boundPostgresIO(connector.Config(), cfg.RequestTimeout)
 		if cfg.TLS != nil {
 			if err := applyPostgresTLS(connector.Config(), cfg.DSN, cfg.TLS); err != nil {
 				return nil, nil, err
 			}
 		}
-		return sql.OpenDB(connector), pgdialect.New(), nil
+		return sql.OpenDB(postgresConnector{connector, cfg.RequestTimeout}), pgdialect.New(), nil
 	case SQLMySQL:
 		mycfg, err := mysqldriver.ParseDSN(cfg.DSN)
 		if err != nil {
@@ -1366,10 +1372,11 @@ func resolveSQLitePath(path string) string {
 // dedicated connection. The lock name is mapped to the bigint key
 // pg_advisory_lock requires by advisoryLockKey, whose key space is partitioned
 // so a caller-supplied name cannot reach a singleton lock's key. Lock and
-// unlock must run on the same session, so the connection is held until Unlock. A process-local mutex serialises
-// in-process callers first so they do not each tie up a connection blocked in
-// pg_advisory_lock. pg_advisory_lock itself blocks until granted or the context
-// is cancelled.
+// unlock must run on the same session, so the connection is held until Unlock.
+// A process-local mutex serialises in-process callers first so they do not each
+// tie up a connection blocked in pg_advisory_lock. waitPostgresAdvisoryLock ends
+// that wait when the context expires or is cancelled; with no deadline, it ends
+// after the request timeout.
 func (b *SQLBackend) acquirePostgresLock(ctx context.Context, name string) (Unlocker, error) {
 	local := b.localLockFor(name)
 	local.Lock()
@@ -1381,7 +1388,7 @@ func (b *SQLBackend) acquirePostgresLock(ctx context.Context, name string) (Unlo
 	}
 
 	key := advisoryLockKey(name)
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock(?)", key); err != nil {
+	if err := waitPostgresAdvisoryLock(ctx, conn, key); err != nil {
 		_ = conn.Close()
 		local.Unlock()
 		return nil, fmt.Errorf("acquiring postgres advisory lock %q: %w", name, err)
