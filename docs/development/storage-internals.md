@@ -374,6 +374,15 @@ mechanism differs:
   inventory appends serialise on a `FOR UPDATE` transaction; an InnoDB deadlock
   (the expected outcome when two replicas race to create the same not-yet-
   existing row) is retried transparently.
+  - Every read and write has a deadline: the later of the caller's own and the
+    request timeout from now (`newMySQLConnector`). The driver has no context
+    for `COMMIT`, `ROLLBACK` or the end of a result, and would otherwise wait on
+    a silent server for ever. There are two exceptions. Logging in as a whole ends
+    at the request timeout even if the caller allows longer (`mysqlConnector`), and
+    a `readTimeout` or `writeTimeout` in the DSN replaces the deadline on reads or
+    on writes.
+  - A caller with no deadline waits as long as another replica holds the lock,
+    but not for a server that has stopped answering (`pollMySQLLock`).
 
 ## Optional capabilities
 
