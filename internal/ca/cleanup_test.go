@@ -472,7 +472,7 @@ var _ = Describe("CA CleanupExpiredCerts", func() {
 			Entry("a file with no serial to read", func() []byte { return []byte("not a certificate\n") }, "ABC123",
 				`holds no readable serial to compare" subject=mapped-node serial=ABC123 key=cert/mapped-node remedy="remove this key from storage`),
 			Entry("it when the inventory's serial is malformed", func() []byte { return unparseableCert(subject) }, "XYZ",
-				`and stored certificate cleanup" serial=XYZ subject=mapped-node key=cert/mapped-node remedy="if the stored certificate has expired, clean`),
+				`and stored certificate cleanup" serial=XYZ subject=mapped-node key=cert/mapped-node remedy="if every certificate issued to the subject has expired, clean`),
 		)
 
 		DescribeTable("logs what to do when storage fails to",
@@ -487,7 +487,7 @@ var _ = Describe("CA CleanupExpiredCerts", func() {
 				expire("ABC123")
 				Expect(healthy.HasCert(ctx, subject)).To(BeTrue())
 				Expect(logs.String()).To(And(ContainSubstring(warning+
-					`" subject=mapped-node serial=ABC123 key=cert/mapped-node error="simulated failure" remedy="if the stored certificate has expired, clean`),
+					`" subject=mapped-node serial=ABC123 key=cert/mapped-node error="simulated failure" remedy="if every certificate issued to the subject has expired, clean`),
 					// What a clean says of a certificate it cannot parse.
 					ContainSubstring("cannot be parsed, remove its key from storage by hand")))
 			},

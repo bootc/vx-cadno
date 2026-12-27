@@ -277,9 +277,10 @@ func (c *CA) dropCRLEntriesLocked(ctx context.Context, removed map[string]*big.I
 }
 
 // leftBehindRemedy is logged when the cleanup may have left an expired
-// certificate in storage. It asks for the expiry to be checked first because a
-// clean revokes, and the stored one may be a renewal.
-const leftBehindRemedy = "if the stored certificate has expired, clean the subject (vx-cadno-ctl clean) so that it can enrol again; " +
+// certificate in storage. It asks for the expiry of every certificate the
+// subject has to be checked first, because a clean revokes them all: the stored
+// one may be a renewal, and another may be in use.
+const leftBehindRemedy = "if every certificate issued to the subject has expired, clean the subject (vx-cadno-ctl clean) so that it can enrol again; " +
 	"if the clean fails because the certificate cannot be parsed, remove its key from storage by hand"
 
 // deleteStoredCertIfSerialMatches deletes the signed certificate stored for
