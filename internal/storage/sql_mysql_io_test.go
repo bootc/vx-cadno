@@ -61,8 +61,8 @@ type fakeMySQL struct {
 	// it, and hangUpAfter once it has answered one.
 	hangUpAt    string
 	hangUpAfter string
-	// delay comes before the answer to each statement, and before the marker
-	// that ends a result.
+	// delay comes before the answer to each statement and ping, and before the
+	// marker that ends a result.
 	delay time.Duration
 	// lockHeldFor is how many times GET_LOCK reports the lock as still held.
 	lockHeldFor atomic.Int32
@@ -172,6 +172,7 @@ func (f *fakeMySQL) serve(conn net.Conn) bool {
 			if f.silentAtPing {
 				return true
 			}
+			time.Sleep(f.delay)
 			send(ok)
 			continue
 		}
@@ -196,6 +197,9 @@ func (f *fakeMySQL) serve(conn net.Conn) bool {
 			send(ok)
 		case strings.Contains(query, "version()"), strings.Contains(query, "LOCK"):
 			f.sendRow(send, value)
+			send(eof)
+		case strings.Contains(query, "bun_migrations"): // none applied yet
+			f.sendColumns(send)
 			send(eof)
 		default:
 			if f.silentAfterColumns {
@@ -239,7 +243,7 @@ var _ = Describe("MySQL I/O limits", func() {
 	)
 	bg := context.Background()
 	ourLimit := ContainSubstring("no answer within 300ms (sql_request_timeout_sec)")
-	loginLimit := ContainSubstring("logging in took longer than 300ms (sql_request_timeout_sec)")
+	loginLimit := ContainSubstring("logging in did not finish within 300ms (sql_request_timeout_sec)")
 	// tooLong is more than the socket buffers hold, so writing it blocks if the
 	// server does not read it.
 	tooLong := "SELECT '" + strings.Repeat("x", 32<<20) + "'"
@@ -373,6 +377,24 @@ var _ = Describe("MySQL I/O limits", func() {
 			Entry("by rolling back", &fakeMySQL{silentAt: "ROLLBACK"}, bun.Tx.Rollback),
 		)
 
+		// What the statement was allowed must not carry over.
+		DescribeTable("does not hang a call that has no deadline after one that has a longer one",
+			func(server *fakeMySQL, call func(bun.Conn) error) {
+				conn, err := open(server, "").db.Conn(bg)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = conn.Close() }()
+				ctx, cancel := context.WithTimeout(bg, roomy)
+				defer cancel()
+				_, err = conn.ExecContext(ctx, "UPDATE t")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(expectPrompt(func() error { return call(conn) })).To(MatchError(mysqldriver.ErrInvalidConn))
+			},
+			Entry("a ping", &fakeMySQL{silentAtPing: true},
+				func(conn bun.Conn) error { return conn.PingContext(bg) }),
+			Entry("beginning a transaction", &fakeMySQL{silentAt: "START TRANSACTION"},
+				func(conn bun.Conn) error { _, err := conn.BeginTx(bg, nil); return err }),
+		)
+
 		It("does not hang closing a connection whose last call has a longer deadline", func() {
 			conn, err := open(&fakeMySQL{}, "").db.Conn(bg)
 			Expect(err).NotTo(HaveOccurred())
@@ -401,6 +423,14 @@ var _ = Describe("MySQL I/O limits", func() {
 			ctx, cancel := context.WithTimeout(bg, roomy)
 			defer cancel()
 			Expect(expectPrompt(func() error { return b.db.PingContext(ctx) })).To(MatchError(loginLimit))
+		})
+
+		It("names the request timeout when that is what ended an operation's own login", func() {
+			b := open(&fakeMySQL{drip: true}, "")
+			Expect(expectPrompt(func() error { return b.EnsureReady(bg) })).
+				To(MatchError(And(ContainSubstring("not reachable"), loginLimit)))
+			_, err := b.Get(bg, KeyCRL)
+			Expect(err).To(MatchError(loginLimit))
 		})
 
 		It("does not blame the request timeout for a login that ran out of the caller's time", func() {
@@ -438,6 +468,11 @@ var _ = Describe("MySQL I/O limits", func() {
 			ctx, cancel := context.WithTimeout(bg, roomy)
 			defer cancel()
 			Expect(selectOne(b, ctx)).To(Succeed(), "reading a result")
+			Expect(b.db.PingContext(ctx)).To(Succeed(), "a ping")
+			tx, err := b.db.BeginTx(ctx, nil)
+			Expect(err).NotTo(HaveOccurred(), "beginning a transaction")
+			// Ending it has the request timeout, which this server exceeds.
+			_ = tx.Rollback()
 		})
 
 		It("is held to that deadline when it runs a statement prepared with it", func() {
@@ -473,6 +508,37 @@ var _ = Describe("MySQL I/O limits", func() {
 		tx, err := b.db.BeginTx(bg, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tx.Commit()).To(Succeed())
+	})
+
+	Describe("reporting a failed migration", func() {
+		migrationLimit := ContainSubstring("raise sql_migration_timeout_sec")
+		ensureReady := func(server *fakeMySQL, timeout time.Duration) error {
+			b := open(server, "")
+			b.migrationTimeout = timeout
+			return expectPrompt(func() error { return b.EnsureReady(bg) })
+		}
+
+		It("does not suggest the migration timeout when that is not what ran out", func() {
+			Expect(ensureReady(&fakeMySQL{refuse: "CREATE TABLE IF NOT EXISTS `puppet_ca"}, roomy)).
+				To(MatchError(And(ContainSubstring("running migrations: "), Not(migrationLimit))))
+		})
+
+		It("suggests it when that is what ran out", func() {
+			Expect(ensureReady(&fakeMySQL{silentAt: "CREATE TABLE IF NOT EXISTS `puppet_ca"}, 2*requestTimeout)).
+				To(MatchError(And(ContainSubstring("running migrations ("), migrationLimit)))
+		})
+
+		It("suggests it for a migration lock that another replica holds", func() {
+			held := &fakeMySQL{}
+			held.lockHeldFor.Store(1 << 30)
+			Expect(ensureReady(held, 2*requestTimeout)).
+				To(MatchError(And(ContainSubstring("acquiring migration lock ("), migrationLimit)))
+		})
+
+		It("does not suggest it for a migration lock the server refused", func() {
+			Expect(ensureReady(&fakeMySQL{refuse: "GET_LOCK"}, roomy)).
+				To(MatchError(And(ContainSubstring("acquiring migration lock: "), Not(migrationLimit))))
+		})
 	})
 
 	Describe("reporting a failed commit", func() {

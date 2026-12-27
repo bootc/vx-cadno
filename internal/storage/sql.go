@@ -502,11 +502,26 @@ func sqliteDSNWithDefaults(dsn string) string {
 	return dsn
 }
 
+// errSQLRequestTimeout is the cause of a context that sql_request_timeout_sec
+// ended, and not the caller's own deadline.
+var errSQLRequestTimeout = errors.New("sql_request_timeout_sec ran out")
+
 // callCtx layers the backend's per-call timeout on top of the caller's context.
 // Caller cancellation always wins; with no caller deadline b.timeout bounds the
 // call.
 func (b *SQLBackend) callCtx(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, b.timeout)
+	return context.WithTimeoutCause(parent, b.timeout, errSQLRequestTimeout)
+}
+
+// migrationHint is hint if ctx, a migration's, has run out of time, and nothing
+// if something else ended it: the database can refuse a statement, and a login or
+// a commit has a limit of its own.
+func migrationHint(ctx context.Context, hint string) string {
+	// Not ctx.Err(): a connection's deadline can end a call a moment earlier.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return " (" + hint + ")"
+	}
+	return ""
 }
 
 // EnsureReady verifies connectivity and brings the schema up to date by running
@@ -585,8 +600,8 @@ func (b *SQLBackend) EnsureReady(ctx context.Context) error {
 				"migrating the same database): %w", shErr)
 		}
 	default:
-		return fmt.Errorf("acquiring migration lock (raise sql_migration_timeout_sec if a peer's "+
-			"migration legitimately takes longer): %w", lockErr)
+		return fmt.Errorf("acquiring migration lock%s: %w", migrationHint(ctx,
+			"raise sql_migration_timeout_sec if a peer's migration legitimately takes longer"), lockErr)
 	}
 
 	// WithMarkAppliedOnSuccess reverses bun's default of recording a migration
@@ -603,8 +618,8 @@ func (b *SQLBackend) EnsureReady(ctx context.Context) error {
 	// identical without these.
 	group, err := migrator.Migrate(ctx)
 	if err != nil {
-		return fmt.Errorf("running migrations (raise sql_migration_timeout_sec if this is a large "+
-			"inventory): %w", err)
+		return fmt.Errorf("running migrations%s: %w", migrationHint(ctx,
+			"raise sql_migration_timeout_sec if this is a large inventory"), err)
 	}
 	if group.IsZero() {
 		slog.Info("SQL schema is already up to date")

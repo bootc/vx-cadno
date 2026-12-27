@@ -298,11 +298,13 @@ sql_tls_key_file:  /etc/vx-cadno/mysql-client-key.pem
 The DSN is the [go-sql-driver/mysql](https://github.com/go-sql-driver/mysql)
 form (`user:pass@tcp(host:3306)/dbname`).
 
-`sql_request_timeout_sec` covers an ordinary operation as a whole: all its
-statements, and any login it needs. The statements of a schema migration have
-`sql_migration_timeout_sec` between them instead. Logging in, committing and
-rolling back are limited to `sql_request_timeout_sec` even during a migration, so
-do not set it lower than those can take on a busy database.
+`sql_request_timeout_sec` covers all the statements of an ordinary operation, and
+any login it needs. Committing or rolling back is timed separately, with the same
+limit, so an operation that uses a transaction can take longer in total. The
+statements of a schema migration have `sql_migration_timeout_sec` between them
+instead. Logging in, committing and rolling back are limited to
+`sql_request_timeout_sec` even then, so do not set it lower than those can take on
+a busy database.
 
 Leave `readTimeout` and `writeTimeout` out of the DSN unless you want a limit of
 your own. Each replaces vx-cadno's limit on every read or write, and a

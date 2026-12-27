@@ -89,18 +89,15 @@ type mysqlConnector struct {
 	timeout time.Duration
 }
 
-// errMySQLLoginLimit is the cause of a login's context when this limit ended it
-// and not the caller's own deadline.
-var errMySQLLoginLimit = errors.New("login limit reached")
-
 func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errMySQLLoginLimit)
+	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errSQLRequestTimeout)
 	defer cancel()
 	var netConn *mysqlNetConn
 	conn, err := c.Connector.Connect(context.WithValue(ctx, mysqlDialledKey{}, &netConn))
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errMySQLLoginLimit) {
-			err = fmt.Errorf("logging in took longer than %s (sql_request_timeout_sec): %w", c.timeout, err)
+		// Set here, or by callCtx for the operation that needed the connection.
+		if errors.Is(context.Cause(ctx), errSQLRequestTimeout) {
+			err = fmt.Errorf("logging in did not finish within %s (sql_request_timeout_sec): %w", c.timeout, err)
 		}
 		return nil, err
 	}
