@@ -1085,23 +1085,8 @@ func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pk
 	ctx, cancel := finishContext(ctx)
 	defer cancel()
 
-	// Denormalise the display projection for the certificate index from the
-	// certificate as actually signed (parsed back from the DER, not the
-	// template, so the recorded extensions are exactly what verifiers see).
-	// A parse failure here is unreachable for bytes CreateCertificate just
-	// produced; degrade to a projection-less record rather than failing the
-	// issuance.
-	var proj *storage.CertProjection
-	if signedCert, perr := x509.ParseCertificate(certBytes); perr == nil {
-		p := certProjectionFor(signedCert, c.StatusFingerprintAlgorithms)
-		proj = &p
-	} else {
-		slog.Warn("Failed to parse just-signed certificate for index projection",
-			"subject", subject, "error", perr)
-	}
-
 	inventoryEntry := storage.FormatInventoryLine(serialStr, template.NotBefore, template.NotAfter, subject)
-	if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, proj); err != nil {
+	if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, nil); err != nil {
 		return nil, fmt.Errorf("failed to update inventory for %s: %w", subject, err)
 	}
 
@@ -1111,6 +1096,18 @@ func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pk
 	if err := c.Storage.SaveCert(ctx, subject, certPEM); err != nil {
 		return nil, fmt.Errorf("failed to save cert for %s: serial %s %w: %w",
 			subject, serialStr, errRecordedNotStored, err)
+	}
+
+	// From the certificate as actually signed, parsed back from the DER and not
+	// taken from the template, so the recorded extensions are exactly what
+	// verifiers see. A parse failure is unreachable for bytes CreateCertificate
+	// just produced; leave the entry without a projection rather than failing
+	// the issuance.
+	if signedCert, err := x509.ParseCertificate(certBytes); err == nil {
+		c.projectCert(ctx, subject, serialStr, signedCert)
+	} else {
+		slog.Warn("Failed to parse just-signed certificate for index projection",
+			"subject", subject, "error", err)
 	}
 
 	slog.Debug("Certificate signed",

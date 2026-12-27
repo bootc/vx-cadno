@@ -393,11 +393,14 @@ func (s *StorageService) AppendInventory(ctx context.Context, entry string) erro
 }
 
 // AppendInventoryRecord is AppendInventory with an optional certificate-index
-// projection. Issuance paths (signing, import) pass the display fields
-// denormalised from the certificate they are about to store; backends with the
-// CertIndex capability persist them on the new row (state "signed"), all
-// others ignore them. A nil proj records the entry without a projection,
-// which index readers treat as "fall back to the stored PEM".
+// projection, the display fields denormalised from a certificate. Backends with
+// the CertIndex capability persist them on the new row (state "signed"), all
+// others ignore them. A nil proj records the entry without a projection, which
+// index readers treat as "fall back to the stored PEM".
+//
+// Pass a projection only for a certificate that is already stored. Issuance and
+// import write the entry first, so they pass nil and call SetCertProjection once
+// the certificate is stored.
 func (s *StorageService) AppendInventoryRecord(ctx context.Context, entry string, proj *CertProjection) error {
 	s.inventoryMu.Lock()
 	defer s.inventoryMu.Unlock()

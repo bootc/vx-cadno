@@ -215,9 +215,8 @@ func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr str
 	ctx, cancel := finishContext(ctx)
 	defer cancel()
 	if !listed {
-		proj := certProjectionFor(cert, c.StatusFingerprintAlgorithms)
 		inventoryEntry := storage.FormatInventoryLine(serialStr, cert.NotBefore, cert.NotAfter, subject)
-		if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, &proj); err != nil {
+		if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, nil); err != nil {
 			if errors.Is(err, storage.ErrDuplicateSerial) {
 				return nil, fmt.Errorf("%w: %v", ErrSerialExists, err)
 			}
@@ -234,6 +233,7 @@ func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr str
 				subject, serialStr, errRecordedNotStored, err)
 		}
 	}
+	c.projectCert(ctx, subject, serialStr, cert)
 
 	slog.Info("Certificate imported",
 		"subject", subject,

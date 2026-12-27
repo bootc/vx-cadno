@@ -530,6 +530,10 @@ now writes the inventory entry first, as OpenVox Server does.
   certificate is signed, vx-cadno finishes issuing it, so check the name's
   status before you send the request again. For `POST /generate/{subject}`, see
   [server-side key generation](api.md#server-side-key-generation).
+- **Issuing takes one more small write** on every backend except `filesystem`,
+  which adds the details `vx-cadno-ctl list` shows once the certificate is
+  stored. On etcd and Redis it takes two short reads as well. If it fails, the certificate is still issued, vx-cadno logs a warning,
+  and `list` reads the certificate itself until the next start.
 
 ### Outbound requests
 

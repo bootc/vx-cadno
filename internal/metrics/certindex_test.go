@@ -146,6 +146,8 @@ var _ = Describe("Collector over a certificate index", func() {
 		legacy := storeMinted("legacy-node", 0xA1B)
 		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
 			"0x0A1B", legacy.NotBefore, legacy.NotAfter, "legacy-node"))).To(Succeed())
+		// As the startup repair leaves it.
+		Expect(myCA.Storage.SetCertProjection(ctx, "0x0A1B", storage.CertProjection{Fingerprint: "00"})).To(Succeed())
 
 		counter.reads.Store(0)
 		viaIndex := gather(metrics.NewCollector(myCA))
@@ -182,6 +184,21 @@ var _ = Describe("Collector over a certificate index", func() {
 			map[string]string{"subject": "rowless-node", "serial": "B00", "state": "signed"})
 		Expect(notAfter).NotTo(BeNil())
 		Expect(gaugeValue(notAfter)).To(Equal(float64(rowless.NotAfter.Unix())))
+	})
+
+	It("reports the certificate in use after a renewal that could not be stored (#921)", func() {
+		signCert("renewing-node")
+		before := gather(metrics.NewCollector(myCA))
+
+		counter.refuseCerts = true
+		_, err := myCA.RenewStored(ctx, "renewing-node", nil)
+		Expect(err).To(MatchError(errCertRefused))
+		counter.refuseCerts = false
+
+		after := gather(metrics.NewCollector(myCA))
+		for _, family := range leafFamilies {
+			Expect(seriesOf(after, family)).To(Equal(seriesOf(before, family)), family)
+		}
 	})
 
 	// One entry per way leafFromRecord can refuse a row. A row that parses in
@@ -271,6 +288,8 @@ var _ = Describe("Collector over a certificate index", func() {
 		cert := storeMinted("migrated-node", 0xB0B)
 		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
 			"0x0B0B", cert.NotBefore, cert.NotAfter, "migrated-node"))).To(Succeed())
+		// As the startup repair leaves it.
+		Expect(myCA.Storage.SetCertProjection(ctx, "0x0B0B", storage.CertProjection{Fingerprint: "00"})).To(Succeed())
 		// By serial, and forced because it is the certificate in circulation:
 		// revoking by subject refuses a row spelt this way, which is a gap of
 		// its own and not this spec's subject.
@@ -338,6 +357,17 @@ func leafSerial(g gathered, subject string) string {
 type certReadCounter struct {
 	storage.Backend
 	reads atomic.Int64
+	// refuseCerts makes storing a certificate fail.
+	refuseCerts bool
+}
+
+var errCertRefused = errors.New("simulated: certificate not stored")
+
+func (b *certReadCounter) Put(ctx context.Context, key string, data []byte, kind storage.BlobKind) error {
+	if b.refuseCerts && strings.HasPrefix(key, storage.CertKey("")) {
+		return errCertRefused
+	}
+	return b.Backend.Put(ctx, key, data, kind)
 }
 
 func (b *certReadCounter) Get(ctx context.Context, key string) ([]byte, error) {

@@ -76,6 +76,27 @@ func certProjectionFor(cert *x509.Certificate, algs []FingerprintAlgorithm) stor
 	}
 }
 
+// projectionBudget bounds projectCert. It is well inside LockTimeout, because
+// what matters more comes after it: retiring the certificate that was replaced.
+const projectionBudget = 5 * time.Second
+
+// projectCert fills in the display projection of cert's inventory entry, once
+// cert is stored. An entry has none until then, so while an issuance or import
+// is between its two writes, or if the second failed, whatever reads the index
+// reads the stored certificate instead, and does not report one that nobody
+// received (#921).
+//
+// Best-effort: the certificate is issued by now, and an entry without a
+// projection costs a read of the certificate until the next start repairs it.
+func (c *CA) projectCert(ctx context.Context, subject, serial string, cert *x509.Certificate) {
+	ctx, cancel := context.WithTimeout(ctx, projectionBudget)
+	defer cancel()
+	if err := c.Storage.SetCertProjection(ctx, serial, certProjectionFor(cert, c.StatusFingerprintAlgorithms)); err != nil {
+		slog.Warn("Could not add a new certificate's details to the certificate index; the stored certificate is read instead until the next start",
+			"subject", subject, "serial", serial, "error", err)
+	}
+}
+
 // LacksFingerprints reports whether proj is missing any of the fingerprints
 // in algs. A projection written while the CA reported fewer digests than it
 // does now is one, and the startup repair pass rewrites it from the PEM.
@@ -248,8 +269,8 @@ func (c *CA) revokedSerialsLocked() map[string]time.Time {
 // stored PEM, reporting whether it did: one that is missing, or one lacking a
 // fingerprint in StatusFingerprintAlgorithms. The PEM must carry rec's
 // serial: a mismatch means the row does not describe the stored certificate
-// (e.g. an issuance that wrote its row and could not store its certificate) and is left alone
-// rather than stamped with another certificate's fields.
+// (e.g. an issuance that wrote its row and could not store its certificate) and
+// is left alone rather than stamped with another certificate's fields.
 func (c *CA) backfillCertProjection(ctx context.Context, rec storage.CertRecord) bool {
 	certPEM, err := c.Storage.GetCert(ctx, rec.Subject)
 	if err != nil {

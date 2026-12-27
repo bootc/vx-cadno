@@ -49,6 +49,8 @@ type interruptedBackend struct {
 	// onAppend and onSaveCert run once, before the next inventory write and the
 	// next write of a certificate. The write fails with what they return.
 	onAppend, onSaveCert func(context.Context) error
+	// onProject runs in place of the next write of an entry's display details.
+	onProject func(context.Context) error
 	// gone makes every write fail, as when storage stopped answering and what
 	// time the operation had is spent.
 	gone bool
@@ -103,6 +105,14 @@ func (b *interruptedBackend) Put(ctx context.Context, key string, data []byte, k
 		return err
 	}
 	return b.SQLBackend.Put(ctx, key, data, kind)
+}
+
+func (b *interruptedBackend) SetProjection(ctx context.Context, serial string, proj storage.CertProjection) error {
+	if h := b.onProject; h != nil {
+		b.onProject = nil
+		return h(ctx)
+	}
+	return b.SQLBackend.SetProjection(ctx, serial, proj)
 }
 
 func (b *interruptedBackend) Delete(ctx context.Context, key string) error {
@@ -387,6 +397,37 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 			pending, err := store.CSRExists(ctx, subject)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pending).To(BeFalse(), "the request that was signed must not stay pending")
+			if before != "" {
+				n, _ := new(big.Int).SetString(before, 16)
+				Expect(myCA.IsRevokedSerial(ctx, n)).To(BeTrue(), "the replaced certificate must be retired")
+			}
+		},
+		Entry("sign", sign),
+		Entry("generate", generate),
+		Entry("renew", renew),
+		Entry("auto-renew", autoRenew),
+		Entry("renew by an operator", renewStored),
+		Entry("import", importing),
+	)
+
+	DescribeTable("finishes when the entry's display details cannot be written in time",
+		func(op operation) {
+			call, before := op.prepare()
+			reached := false
+			backend.onProject = func(ctx context.Context) error {
+				reached = true
+				deadline, ok := ctx.Deadline()
+				Expect(ok).To(BeTrue())
+				Expect(time.Until(deadline)).To(BeNumerically("<", ca.LockTimeout/4),
+					"a stalled write must leave time to retire the replaced certificate")
+				return context.DeadlineExceeded
+			}
+
+			certPEM, err := call(ctx)
+			Expect(reached).To(BeTrue())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stored()).To(Equal(hex(parse(certPEM))))
+			Expect(listed()).To(ContainElement(stored()))
 			if before != "" {
 				n, _ := new(big.Int).SetString(before, 16)
 				Expect(myCA.IsRevokedSerial(ctx, n)).To(BeTrue(), "the replaced certificate must be retired")

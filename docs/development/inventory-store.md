@@ -283,8 +283,8 @@ an inventory that is not the whole one. The check reads the marker alone.
 
 The inventory table doubles as a **certificate index**: alongside the four
 canonical columns, each row carries a denormalised display projection
-(`fingerprint_sha256`, `dns_alt_names`, `ip_alt_names`, `auth_extensions`, `fingerprints`, filled at signing or
-import — see `issueLeafLocked` and `ImportCertificate`)
+(`fingerprint_sha256`, `dns_alt_names`, `ip_alt_names`, `auth_extensions`, `fingerprints`, filled in
+once the certificate is stored — see `projectCert`)
 and the one mutable fact, revocation (`state`, `revoked_at`). In Go a row is a
 `CertRecord`: an `InventoryEntry`, a `CertProjection`, `State` (`signed` or
 `revoked`) and `RevokedAt`. Backends owning
@@ -311,7 +311,8 @@ methods, the interface's are not because the receiver already says `CertIndex`:
   there is read from the CRL at display time
 - `ClearCertRevoked` → structured: `ClearRevoked`; blob: no-op
 - `SetCertProjection` → structured: `SetProjection`; blob: no-op
-- `AppendInventoryRecord` → structured: `AppendEntry` with the projection; blob:
+- `AppendInventoryRecord` → structured: `AppendEntry`, with a projection if the
+  caller has one for a certificate that is already stored; blob:
   `AppendInventory`, projection ignored
 
 `GET /certificate_statuses` probes it (via `StorageService.CertStatuses`,
@@ -329,6 +330,12 @@ Design rules that keep the index honest:
 - **The hash chain covers only the canonical columns.** Chaining the
   projection would add nothing: each projected field is independently
   verifiable against a signed artefact.
+- **A row has no projection until its certificate is stored.** The row is written
+  first, so if storing the certificate fails, the newest row describes one that
+  nobody received
+  ([#921](https://github.com/voxpupuli/vx-cadno/issues/921)). Without a
+  projection, the status list and the metrics collector read the stored
+  certificate instead. Issuance costs one more write for it.
 - **Blob-imported rows carry no projection** (`fingerprint_sha256` NULL). The
   CA runs an index repair pass at startup (`rebuildCertIndex`) that backfills
   projections from the stored PEMs and reconciles `state` against the CRL —
