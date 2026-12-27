@@ -21,12 +21,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"log/slog"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -50,6 +52,8 @@ type interruptedBackend struct {
 	// gone makes every write fail, as when storage stopped answering and what
 	// time the operation had is spent.
 	gone bool
+	// failDeletes makes only deletes fail.
+	failDeletes bool
 	// failInventoryRead and failCRLRead make those reads fail. SerialExists
 	// reads the inventory another way, which keeps working.
 	failInventoryRead, failCRLRead bool
@@ -102,7 +106,7 @@ func (b *interruptedBackend) Put(ctx context.Context, key string, data []byte, k
 }
 
 func (b *interruptedBackend) Delete(ctx context.Context, key string) error {
-	if b.gone {
+	if b.gone || b.failDeletes {
 		return errStorageGone
 	}
 	return b.SQLBackend.Delete(ctx, key)
@@ -112,10 +116,11 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 	const subject = "node1.example.com"
 
 	var (
-		ctx     context.Context
-		backend *interruptedBackend
-		store   *storage.StorageService
-		myCA    *ca.CA
+		ctx        context.Context
+		backend    *interruptedBackend
+		store      *storage.StorageService
+		myCA       *ca.CA
+		privateDir string
 	)
 
 	parse := func(certPEM []byte) *x509.Certificate {
@@ -229,7 +234,8 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		DeferCleanup(inner.Close)
 		Expect(inner.EnsureReady(ctx)).To(Succeed())
 		backend = &interruptedBackend{SQLBackend: inner}
-		store = storage.NewWithBackend(backend, filepath.Join(dir, "private"))
+		privateDir = filepath.Join(dir, "private")
+		store = storage.NewWithBackend(backend, privateDir)
 		myCA = ca.New(store, ca.AutosignConfig{Mode: "off"}, "puppet.test")
 		myCA.CAKeyConfig = ca.KeyConfig{Algo: ca.KeyAlgoECDSA, Size: 256}
 		myCA.LeafKeyConfig = ca.KeyConfig{Algo: ca.KeyAlgoECDSA, Size: 256}
@@ -377,6 +383,27 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		Expect(grants()).To(Equal(3), "a renewed one")
 	})
 
+	It("issues nothing when the private key cannot be saved", func() {
+		// A file where the directory belongs, since root ignores permissions.
+		Expect(os.RemoveAll(privateDir)).To(Succeed())
+		Expect(os.WriteFile(privateDir, nil, 0o600)).To(Succeed())
+		var buf bytes.Buffer
+		orig := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		DeferCleanup(func() { slog.SetDefault(orig) })
+		// So a certificate that had been stored first could not be removed.
+		backend.failDeletes = true
+
+		_, err := myCA.GenerateWithOptions(ctx, subject, ca.GenerateOptions{
+			AuthGrants: []ca.AuthGrant{ca.PpCliAuth()}, RetainPrivateKeyInStorage: true,
+		})
+		Expect(err).To(MatchError(ContainSubstring("failed to save private key")))
+		Expect(stored()).To(BeEmpty())
+		Expect(listed()).To(BeEmpty())
+		Expect(buf.String()).NotTo(ContainSubstring("authorisation extension"),
+			"a grant that was never signed must not be on record")
+	})
+
 	Context("when an import finds its serial in the inventory and nothing stored", func() {
 		var certPEM []byte
 
@@ -457,6 +484,36 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 			Expect(err).To(MatchError(ca.ErrSerialExists))
 			Expect(stored()).To(Equal(hex(other)))
 		})
+	})
+
+	// retainedKey returns the private key kept for subject.
+	retainedKey := func() []byte {
+		GinkgoHelper()
+		keyPEM, err := os.ReadFile(store.PrivateKeyPath(subject))
+		Expect(err).NotTo(HaveOccurred())
+		return keyPEM
+	}
+
+	It("keeps the key of a certificate in use when generating is refused", func() {
+		_, err := myCA.Generate(ctx, subject, nil)
+		Expect(err).NotTo(HaveOccurred())
+		before := retainedKey()
+		_, err = myCA.Generate(ctx, subject, nil)
+		Expect(err).To(MatchError(ca.ErrCertExists))
+		Expect(retainedKey()).To(Equal(before))
+	})
+
+	It("replaces the key an unfinished generate left", func() {
+		backend.onSaveCert = func(context.Context) error { return errStorageGone }
+		_, err := myCA.Generate(ctx, subject, nil)
+		Expect(err).To(MatchError(errStorageGone))
+		left := retainedKey()
+
+		res, err := myCA.Generate(ctx, subject, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retainedKey()).NotTo(Equal(left))
+		_, err = tls.X509KeyPair(res.CertificatePEM, retainedKey())
+		Expect(err).NotTo(HaveOccurred(), "the key kept must be the certificate's")
 	})
 
 	It("adds the missing entry when the certificate being imported is stored without one", func() {

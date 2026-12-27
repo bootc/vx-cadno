@@ -115,6 +115,10 @@ type GenerateOptions struct {
 	// but it means the cadir accumulates keys for revoked certificates and
 	// needs external cleanup. See issue #188's neighbourhood for the wider
 	// question of what the cadir owns.
+	//
+	// The key is saved before the certificate is issued. If saving fails,
+	// nothing is issued; if issuing then fails, the key stays until the next
+	// call for the subject overwrites it.
 	RetainPrivateKeyInStorage bool
 
 	// EmitKey, when set, receives the freshly generated private key in PEM form
@@ -343,6 +347,26 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 			return err
 		}
 
+		// Saved before the certificate is issued, so that a key that cannot be
+		// saved leaves nothing to undo. The other way round left a certificate
+		// that nobody had the key for whenever deleting it failed too (#921).
+		if opts.RetainPrivateKeyInStorage {
+			if err := c.Storage.SavePrivateKey(ctx, subject, keyPEM); err != nil {
+				saveErr := fmt.Errorf("failed to save private key for %s: %w", subject, err)
+				if replacing {
+					return c.replacementFailed(subject, saveErr)
+				}
+				return saveErr
+			}
+
+			// SECURITY: Log that a private key has been persisted to server storage.
+			// Generated keys remain on disk indefinitely; operators should implement
+			// external lifecycle controls (rotation, cleanup) for these keys.
+			// NIST 800-53: SC-12 (Cryptographic Key Establishment and Management)
+			slog.Debug("Generated private key persisted to server filesystem",
+				"subject", subject, "path", c.Storage.PrivateKeyPath(subject))
+		}
+
 		certPEM, err := c.issueLeafLocked(ctx, subject,
 			pkix.Name{CommonName: subject}, key.Public(),
 			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL)
@@ -365,33 +389,6 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 				return c.replacementFailed(subject, err)
 			}
 			return err
-		}
-
-		if opts.RetainPrivateKeyInStorage {
-			if err := c.Storage.SavePrivateKey(ctx, subject, keyPEM); err != nil {
-				// Clean up the just-issued certificate to avoid inconsistent state
-				// where a cert exists on disk but the corresponding private key doesn't.
-				if delErr := c.Storage.DeleteCert(ctx, subject); delErr != nil {
-					slog.Warn("Failed to clean up cert after private key save failure",
-						"subject", subject, "error", delErr)
-				}
-				saveErr := fmt.Errorf("failed to save private key for %s: %w", subject, err)
-				if replacing {
-					// The rollback above leaves the subject with no certificate
-					// at all, while its predecessor is already on the CRL. That
-					// is the state the caller most needs told about, and the
-					// raw save error does not mention it.
-					return c.replacementFailed(subject, saveErr)
-				}
-				return saveErr
-			}
-
-			// SECURITY: Log that a private key has been persisted to server storage.
-			// Generated keys remain on disk indefinitely; operators should implement
-			// external lifecycle controls (rotation, cleanup) for these keys.
-			// NIST 800-53: SC-12 (Cryptographic Key Establishment and Management)
-			slog.Debug("Generated private key persisted to server filesystem",
-				"subject", subject, "path", c.Storage.PrivateKeyPath(subject))
 		}
 
 		// A pending CSR for this subject would otherwise survive and stay

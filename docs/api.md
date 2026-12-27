@@ -571,6 +571,11 @@ while another replica holds that lock. It answers `400 Bad Request` for an
 invalid subject, a subject ending in `.` or `-`, or a bad `?dns=` value, and
 `409 Conflict` when the subject already has a certificate.
 
+The key is saved before the certificate is issued. If the key cannot be saved,
+the route answers `500` and issues nothing. If issuing the certificate then
+fails, the key file stays in `private/` until the next request for that subject
+replaces it.
+
 It refuses the subject `ca` with `400`, before any key is generated. The key it
 writes for a subject goes to `private/<subject>_key.pem` under the cadir, so the
 key for `ca` would be `private/ca_key.pem`: a leaf key under the CA key's own
