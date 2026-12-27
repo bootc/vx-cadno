@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -392,4 +393,69 @@ var _ = Describe("MySQL inventory verification beside a peer's appends", func() 
 
 		expectVerificationBesidePeerAppends(reader, writer)
 	})
+})
+
+var _ = Describe("MySQL calls longer than the request timeout", func() {
+	// The shortest that can be configured, and as long as one GET_LOCK waits.
+	const requestTimeout = time.Second
+
+	open := func(params string) *SQLBackend {
+		GinkgoHelper()
+		dsn := mysqlDSNFromEnv()
+		if params != "" && strings.Contains(dsn, "?") {
+			params = "&" + params
+		} else if params != "" {
+			params = "?" + params
+		}
+		b, err := NewSQLBackend(SQLConfig{Dialect: SQLMySQL, DSN: dsn + params, RequestTimeout: requestTimeout})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = b.Close() })
+		return b
+	}
+
+	DescribeTable("lets a statement run for as long as its caller allows",
+		func(params string) {
+			b := open(params)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			connection := func() (id uint64) {
+				GinkgoHelper()
+				Expect(b.db.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id)).To(Succeed())
+				return id
+			}
+			before := connection()
+			_, err := b.db.ExecContext(ctx, "DO SLEEP(3)")
+			Expect(err).NotTo(HaveOccurred())
+			var n int
+			Expect(b.db.QueryRowContext(ctx, "SELECT SLEEP(3)").Scan(&n)).To(Succeed())
+			Expect(connection()).To(Equal(before), "a connection was broken on the way")
+		},
+		Entry("in the clear", ""),
+		Entry("over TLS", "tls=skip-verify"),
+	)
+
+	It("waits without a deadline for a lock another replica holds", func(ctx SpecContext) {
+		holder, err := open("").AcquireLock(ctx, "crl")
+		Expect(err).NotTo(HaveOccurred())
+		release := sync.OnceValue(holder.Unlock)
+		DeferCleanup(func() { _ = release() })
+
+		waiter := open("")
+		type result struct {
+			lock Unlocker
+			err  error
+		}
+		got := make(chan result, 1)
+		go func() {
+			lock, err := waiter.AcquireLock(context.Background(), "crl")
+			got <- result{lock, err}
+		}()
+		Consistently(got).WithTimeout(4 * requestTimeout).ShouldNot(Receive())
+
+		Expect(release()).To(Succeed())
+		var r result
+		Eventually(ctx, got).Should(Receive(&r))
+		Expect(r.err).NotTo(HaveOccurred())
+		Expect(r.lock.Unlock()).To(Succeed())
+	}, SpecTimeout(30*time.Second))
 })

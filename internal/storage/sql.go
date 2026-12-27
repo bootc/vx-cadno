@@ -167,7 +167,9 @@ type SQLConfig struct {
 	RequestTimeout time.Duration
 
 	// MigrationTimeout bounds a whole migration run, replacing RequestTimeout for
-	// the duration of EnsureReady. Zero uses 10 minutes.
+	// the duration of EnsureReady. On MySQL, logging in, committing and rolling
+	// back keep RequestTimeout even then (newMySQLConnector). Zero uses 10
+	// minutes.
 	//
 	// Configurable because the default is a guess about someone else's hardware:
 	// the slowest legitimate run is an index build over an inventory whose size
@@ -369,7 +371,7 @@ func openSQLDB(cfg SQLConfig, target sqliteTarget) (*sql.DB, schema.Dialect, err
 			}
 			mycfg.TLSConfig = name
 		}
-		connector, err := mysqldriver.NewConnector(mycfg)
+		connector, err := newMySQLConnector(mycfg, cfg.RequestTimeout)
 		if err != nil {
 			return nil, nil, fmt.Errorf("creating mysql connector: %w", err)
 		}
@@ -506,11 +508,26 @@ func sqliteDSNWithDefaults(dsn string) string {
 	return dsn
 }
 
+// errSQLRequestTimeout is the cause of a context that sql_request_timeout_sec
+// ended, and not the caller's own deadline.
+var errSQLRequestTimeout = errors.New("sql_request_timeout_sec ran out")
+
 // callCtx layers the backend's per-call timeout on top of the caller's context.
 // Caller cancellation always wins; with no caller deadline b.timeout bounds the
 // call.
 func (b *SQLBackend) callCtx(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, b.timeout)
+	return context.WithTimeoutCause(parent, b.timeout, errSQLRequestTimeout)
+}
+
+// migrationHint is hint if ctx, a migration's, has run out of time, and nothing
+// if something else ended it: the database can refuse a statement, and a login or
+// a commit has a limit of its own.
+func migrationHint(ctx context.Context, hint string) string {
+	// Not ctx.Err(): a connection's deadline can end a call a moment earlier.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return " (" + hint + ")"
+	}
+	return ""
 }
 
 // EnsureReady verifies connectivity and brings the schema up to date by running
@@ -589,8 +606,8 @@ func (b *SQLBackend) EnsureReady(ctx context.Context) error {
 				"migrating the same database): %w", shErr)
 		}
 	default:
-		return fmt.Errorf("acquiring migration lock (raise sql_migration_timeout_sec if a peer's "+
-			"migration legitimately takes longer): %w", lockErr)
+		return fmt.Errorf("acquiring migration lock%s: %w", migrationHint(ctx,
+			"raise sql_migration_timeout_sec if a peer's migration legitimately takes longer"), lockErr)
 	}
 
 	// WithMarkAppliedOnSuccess reverses bun's default of recording a migration
@@ -607,8 +624,8 @@ func (b *SQLBackend) EnsureReady(ctx context.Context) error {
 	// identical without these.
 	group, err := migrator.Migrate(ctx)
 	if err != nil {
-		return fmt.Errorf("running migrations (raise sql_migration_timeout_sec if this is a large "+
-			"inventory): %w", err)
+		return fmt.Errorf("running migrations%s: %w", migrationHint(ctx,
+			"raise sql_migration_timeout_sec if this is a large inventory"), err)
 	}
 	if group.IsZero() {
 		slog.Info("SQL schema is already up to date")
@@ -1534,9 +1551,12 @@ func (u *pgUnlocker) Unlock() error {
 // acquireMySQLLock takes a named MySQL/MariaDB lock via GET_LOCK on a dedicated
 // connection (GET_LOCK is session-scoped, so lock and release must share one
 // connection). The lock name is mapped to a short, stable, partitioned
-// identifier by mysqlLockName, within MySQL's 64-character GET_LOCK name limit. GET_LOCK is polled with a 1-second
-// server-side wait so caller-context cancellation is honoured between attempts;
-// a process-local mutex serialises in-process callers first.
+// identifier by mysqlLockName, within MySQL's 64-character GET_LOCK name limit.
+// GET_LOCK is polled with a 1-second server-side wait so caller-context
+// cancellation is honoured between attempts; a process-local mutex serialises
+// in-process callers first. A caller without a deadline waits for as long as
+// another replica holds the lock, but not for a server that has stopped
+// answering (pollMySQLLock).
 func (b *SQLBackend) acquireMySQLLock(ctx context.Context, name string) (Unlocker, error) {
 	local := b.localLockFor(name)
 	local.Lock()
@@ -1550,7 +1570,7 @@ func (b *SQLBackend) acquireMySQLLock(ctx context.Context, name string) (Unlocke
 	lockName := mysqlLockName(name)
 	for {
 		var got sql.NullInt64
-		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 1)", lockName).Scan(&got); err != nil {
+		if err := b.pollMySQLLock(ctx, conn, lockName, &got); err != nil {
 			_ = conn.Close()
 			local.Unlock()
 			return nil, fmt.Errorf("acquiring mysql lock %q: %w", name, err)
@@ -1574,6 +1594,18 @@ func (b *SQLBackend) acquireMySQLLock(ctx context.Context, name string) (Unlocke
 		default:
 		}
 	}
+}
+
+// pollMySQLLock asks for the lock once, waiting up to a second for it. A ctx
+// without a deadline is given the request timeout for the answer, plus that
+// second: a one-second timeout would otherwise race the wait it asked for.
+func (b *SQLBackend) pollMySQLLock(ctx context.Context, conn bun.Conn, lockName string, got *sql.NullInt64) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, b.timeout+time.Second)
+		defer cancel()
+	}
+	return conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 1)", lockName).Scan(got)
 }
 
 // mysqlLockName maps a lock name to a stable identifier within MySQL's

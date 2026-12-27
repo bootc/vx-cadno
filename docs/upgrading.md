@@ -188,6 +188,17 @@ and reading each row of a result, which had 10 seconds before.
 What changes on the objects vx-cadno maintains in a cluster. See
 [Kubernetes: the managed-by label and field managers](upgrading/kubernetes.md#kubernetes-the-managed-by-label-and-field-managers).
 
+### MySQL and MariaDB: a silent server no longer hangs vx-cadno
+
+On beta1, a database server that stopped answering without closing the
+connection could hang vx-cadno for ever, at startup or while committing, with
+its locks held. Logging in, committing and rolling back are now limited to
+`sql_request_timeout_sec`, 10 seconds by default. Raise it if yours can take
+longer.
+
+If you put `readTimeout` in the DSN to prevent this, you can remove it. It
+[also ends any statement that takes longer](storage-backends/sql.md#mysql--mariadb-backend).
+
 ### Repository and signing identities
 
 The repository is now `voxpupuli/vx-cadno`. GitHub redirects links to the old
