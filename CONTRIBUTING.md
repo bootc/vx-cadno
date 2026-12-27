@@ -75,7 +75,8 @@ one fails the run with nothing written and names all of them at once.
 ### FIPS build (Linux/amd64)
 
 vx-cadno builds with `CGO_ENABLED=0` by default. A FIPS-mode build links
-BoringCrypto:
+BoringCrypto. It is experimental, and [does not make vx-cadno or the host
+certified](docs/installing.md#release-tarballs):
 
 ```bash
 mage build:fips   # → bin/vx-cadno + bin/vx-cadno-ctl  (GOEXPERIMENT=boringcrypto, CGO_ENABLED=1)
