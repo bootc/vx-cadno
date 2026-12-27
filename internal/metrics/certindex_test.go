@@ -201,6 +201,38 @@ var _ = Describe("Collector over a certificate index", func() {
 		}
 	})
 
+	// The startup repair cannot give such a row its details, so it stays without
+	// them, and the certificate's expiry must still be reported.
+	It("reports a certificate crypto/x509 cannot parse from its row", func() {
+		keyDER, err := x509.MarshalPKCS8PrivateKey(myCA.CAKey)
+		Expect(err).NotTo(HaveOccurred())
+		certPEM, err := testutil.UnparseableCert("mapped-node", big.NewInt(0xABC123),
+			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: myCA.CACert.Raw}),
+			pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(myCA.Storage.SaveCert(ctx, "mapped-node", certPEM)).To(Succeed())
+		notBefore := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+		notAfter := notBefore.Add(90 * 24 * time.Hour)
+		expiry := func(serial string) *float64 {
+			m := gather(metrics.NewCollector(myCA)).findByLabels("vx_cadno_leaf_certificate_not_after_timestamp_seconds",
+				map[string]string{"subject": "mapped-node", "serial": serial, "state": "signed"})
+			if m == nil {
+				return nil
+			}
+			v := gaugeValue(m)
+			return &v
+		}
+
+		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
+			"0x0ABC123", notBefore, notAfter, "mapped-node"))).To(Succeed())
+		Expect(expiry("ABC123")).To(HaveValue(Equal(float64(notAfter.Unix()))))
+
+		// A newer row that names another certificate says nothing about this one.
+		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
+			"DEF456", notBefore, notAfter.Add(time.Hour), "mapped-node"))).To(Succeed())
+		Expect(expiry("DEF456")).To(BeNil())
+	})
+
 	// One entry per way leafFromRecord can refuse a row. A row that parses in
 	// part must not publish the part it has: a NotAfter read as the zero time
 	// would page every expiry alert for a healthy certificate.
