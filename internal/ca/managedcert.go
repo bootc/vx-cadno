@@ -1385,7 +1385,8 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 		// its serial.
 		//
 		// The remedy differs by provenance. A predecessor this CA issued can be
-		// retired by serial; one it did not has no inventory row, so
+		// retired by serial, with force because the restore above has made it the
+		// stored certificate again; one it did not has no inventory row, so
 		// RevokeSerial answers ErrSerialUnknown, which force does not override.
 		// Offering that command there would send the operator at a refusal.
 		switch {
@@ -1396,7 +1397,7 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 				"subject", subject, "predecessor_serial", serialHexStr(current.SerialNumber))
 		case current != nil:
 			slog.Warn("A managed certificate could not be stored; the predecessor remains in "+
-				"service. Retire it with 'vx-cadno-ctl revoke --serial <hex>' if it must go",
+				"service. Retire it with 'vx-cadno-ctl revoke --serial <hex> --force' if it must go",
 				"subject", subject, "predecessor_serial", serialHexStr(current.SerialNumber))
 		}
 		return false, fmt.Errorf("writing the material for %s to its store: %w", subject, err)

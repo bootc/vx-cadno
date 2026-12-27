@@ -529,10 +529,12 @@ func sameSerial(hex string, serial *big.Int) bool {
 var ErrSerialUnknown = errors.New("serial number not found in inventory")
 
 // ErrSerialIsCurrent is returned by RevokeSerial when the serial is the one on
-// the certificate currently stored for its subject — the live credential. That
-// is the case revoke --certname already covers, so reaching it by serial is far
-// more likely a mistyped digit than an intent, and the consequence (a working
-// node loses its certificate) is the expensive direction to be wrong in.
+// the certificate currently stored for its subject — the live credential. To
+// take that out of use an operator normally revokes the subject by name, so
+// reaching it by serial is far more likely a mistyped digit than an intent, and
+// the consequence (a working node loses its certificate) is the expensive
+// direction to be wrong in. The two are not the same: by name revokes every
+// certificate the subject holds, so the refusal has to say so.
 var ErrSerialIsCurrent = errors.New("serial belongs to the certificate currently in use")
 
 // ErrSerialStateUnknown is returned by RevokeSerial when the certificate stored
@@ -649,7 +651,7 @@ func (c *CA) revokeSerialCheckedLocked(ctx context.Context, serial string, force
 		// As above: the same string is rendered into an HTTP response body and
 		// printed by the CLI, so the remedy is named as an operation first.
 		return false, fmt.Errorf("%w: %s is the certificate stored for %s; revoke that subject by name "+
-			"instead, or repeat the request with force set to revoke it by serial anyway "+
+			"to revoke every certificate it holds, or repeat the request with force set to revoke only this one "+
 			"(vx-cadno-ctl: --certname %s, or --force)",
 			ErrSerialIsCurrent, serial, subject, subject)
 	case live == serial:

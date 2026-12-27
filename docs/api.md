@@ -210,12 +210,16 @@ Two refusals are deliberate:
   every agent.
 - **The serial of the certificate currently stored for its subject is refused
   unless `force` is set.**
-  - That case is exactly what `PUT /certificate_status/{subject}` is for, so
-    reaching it by serial is more likely a mistyped digit than an intent, and
-    the cost of being wrong is a working node losing its credential.
-  - The `409` body names the subject and the by-name command.
-  - Set `"force": true` to revoke it anyway. The legitimate case is a
-    compromise where the serial, not the name, is what you have.
+  - `PUT /certificate_status/{subject}` is the usual way to cut a node off, so
+    reaching its current certificate by serial is more likely a mistyped digit
+    than an intent, and the cost of being wrong is a working node losing its
+    credential.
+  - The `409` body names the subject and the by-name command. That command
+    revokes [every certificate the subject
+    holds](#what-a-revocation-by-subject-covers), not only this one, and a
+    revocation cannot be undone.
+  - Set `"force": true` to revoke this certificate and no other. The usual case
+    is a compromise where the serial, not the name, is what you have.
   - If the stored certificate cannot be read at all (corrupt, or an I/O
     failure), the request is refused for the same reason: vx-cadno cannot show
     that the serial is *not* in circulation. That is a distinct `409` whose body

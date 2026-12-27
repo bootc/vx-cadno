@@ -1528,8 +1528,15 @@ var _ = Describe("Reconciling a managed certificate", func() {
 		})
 
 		It("leaves the predecessor valid and in the store", func() {
+			logs := captureLogs()
 			_, err := reconcileAt(dueWindow)
 			Expect(err).To(HaveOccurred())
+
+			// The rollback has made it the stored certificate again, so the
+			// command the warning offers has to carry --force.
+			Expect(logs.String()).To(ContainSubstring("revoke --serial <hex> --force'"))
+			_, err = myCA.RevokeSerial(ctx, serialHexStr(predecessor.SerialNumber), false)
+			Expect(err).To(MatchError(ErrSerialIsCurrent))
 
 			Expect(fake.stored().SerialNumber).To(Equal(predecessor.SerialNumber),
 				"the store must still hold the working pair it had before")

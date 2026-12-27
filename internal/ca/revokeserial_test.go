@@ -153,7 +153,10 @@ var _ = Describe("CA RevokeSerial", func() {
 			// to be actionable without assuming the reader is using the CLI:
 			// the operation is named first, the flags only as a parenthetical.
 			Expect(err.Error()).To(ContainSubstring("live-named"))
-			Expect(err.Error()).To(ContainSubstring("revoke that subject by name"))
+			// By name takes every certificate the subject holds, and cannot be
+			// undone, so the refusal says so beside suggesting it (#908).
+			Expect(err.Error()).To(ContainSubstring("revoke that subject by name to revoke every certificate it holds"))
+			Expect(err.Error()).To(ContainSubstring("revoke only this one"))
 			Expect(err.Error()).To(ContainSubstring("force set"))
 			Expect(err.Error()).To(ContainSubstring("--certname live-named"))
 		})
