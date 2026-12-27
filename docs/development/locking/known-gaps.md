@@ -69,6 +69,27 @@ state when the document was last updated and is not guaranteed exhaustive.
   the wait the step bounds; the ceiling is the price of that bound, and [OCSP
   status across replicas](../../configuration.md#ocsp-status-across-replicas) in
   the configuration reference gives operators measured figures for it.
+- **[#913](https://github.com/voxpupuli/vx-cadno/issues/913) — the
+  expired-certificate cleanup can delete a certificate another process has just
+  stored.** `deleteStoredCertIfSerialMatches` reads the stored certificate,
+  compares its serial with the expired one and deletes it. It holds `crl` and
+  `c.mu`, and an issuance in another process holds only `subject:<name>` when it
+  stores its certificate, so one stored between the read and the delete is
+  deleted instead. Within one process `c.mu` covers both.
+
+  The new certificate stays valid, and the inventory still lists it, so it can
+  be revoked by name. What is lost is the stored copy, and with it the refusal
+  of a second request for that subject, so another certificate can be issued
+  while this one is still valid.
+
+  It takes `enable_expired_cert_cleanup`, an issuance for that subject inside
+  that window, and a second process that issues from the same store: another
+  replica, or an offline `vx-cadno generate`, which a backend with distributed
+  locking allows beside a running server.
+
+  The cleanup cannot take the subject lock where it is, because no path takes
+  `subject:<name>` inside `crl`. The likely fix is to delete after the CRL lock
+  is released, reading the certificate again under the subject lock.
 - On the filesystem backend, an inventory append and its HMAC update are two
   writes to two files (`inventory.txt` and `.inventory.hmac`). `Put` is already
   atomic per file — write to a temporary and `rename(2)` — but no POSIX

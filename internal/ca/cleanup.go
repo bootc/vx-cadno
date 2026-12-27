@@ -51,7 +51,9 @@ import (
 // it knows were removed even then, and withUnreported finds the ones whose
 // removal went unreported, so the CRL/blob cleanup below runs for both even when
 // the prune itself reports an error. An entry that cannot be time-parsed
-// is conservatively kept, never dropped.
+// is conservatively kept, never dropped. A renewal that another process stores
+// while a step is deleting the old certificate can still be lost (#913); see
+// locking/known-gaps.md.
 //
 // It works in steps of at most sweepStepEntries certificates, each a separate
 // acquisition of the CRL lock taken through withCRLLockYielding and held for at
