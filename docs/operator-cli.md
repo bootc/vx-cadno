@@ -221,15 +221,21 @@ vx-cadno-ctl revoke --certname agent.example.com
 vx-cadno-ctl revoke --serial 472C95FAA0DAE424BD7E911E26066010
 
 # A serial that is still the certificate stored for its subject is refused,
-# because --certname already covers that and a mistyped digit would otherwise
-# take a working node offline. --force revokes it anyway.
+# because a mistyped digit would otherwise take a working node offline. To cut the
+# node off, use --certname, which revokes every certificate it holds. --force
+# revokes this one and no other.
 vx-cadno-ctl revoke --serial 472C95FAA0DAE424BD7E911E26066010 --force
 
-# Revoke + delete cert and CSR, which is what lets the node submit a new CSR:
-# while a subject holds either, PUT /certificate_request refuses it with a 400
-# (unless allow_duplicate_certs is set). Nothing is deleted unless the
-# certificate was revoked. If any step fails, the command fails with a 503; fix
-# the cause, which is in the vx-cadno log, and run it again to finish the job.
+# Revoke everything `revoke --certname` does, then delete the cert and CSR, which
+# is what lets the node submit a new CSR: while a subject holds either,
+# PUT /certificate_request refuses it with a 400 (unless allow_duplicate_certs is
+# set). Nothing is deleted unless the revocation worked. If any step fails, the
+# command fails with a 503; fix the cause, which is in the vx-cadno log, and run
+# it again to finish the job.
+#
+# With neither a cert nor a CSR to delete, it revokes nothing and says that the
+# name was not found. Use `revoke --certname` then: an older certificate can
+# still be valid.
 vx-cadno-ctl clean --certname agent.example.com
 ```
 

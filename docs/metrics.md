@@ -337,7 +337,7 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 > makes it a renewal, and `revoke --certname` would revoke that too. See
 > [revocation by
 > serial](api.md#revocation-by-serial). A clean that could not revoke logs
-> `Clean failed` instead and keeps the certificate, so cleaning the subject again
+> `Clean failed` instead and deletes nothing, so cleaning the subject again
 > retires it.
 >
 > The counter also counts a write path that could not take the CRL lock at all.
@@ -665,7 +665,9 @@ it asked for:
 | Revoke a node, however many certificates it holds, or one certificate by serial | 1 | 0 |
 | Clean a node whose certificate is not revoked yet | 1 | 1 |
 | Clean a node whose certificate is already revoked | 0 | 1 |
-| Clean or reject a pending request | 0 | 1 |
+| Clean a pending request, with no unrevoked certificate issued for the name | 0 | 1 |
+| Clean a pending request, with one the inventory still lists | 1 | 1 |
+| Reject a pending request | 0 | 1 |
 | Revoke a node or a serial with nothing left to revoke | 0 | 0 |
 
 A bulk clean counts each node this way, so cleaning 13 nodes that each have a
@@ -698,13 +700,13 @@ subject under `clean-errors`), and cleaning the subject again finishes the job.
 Watch the counter all the same, because the caller may be a script that does not
 retry.
 
-After a failed `revoke` nothing has been deleted and the certificate is still a
-valid credential. This step counts every failure. That includes those that
-`vx_cadno_crl_update_failures_total` leaves out because they came before any CRL
-work, such as a stored file that is not a certificate, or one the CA certificate
-did not sign. A clean that could not look the subject up, or take its lock,
-never started and counts nowhere. After a failed `delete_cert` or `delete_csr`
-the certificate is revoked, but the subject cannot enrol again.
+After a failed `revoke` nothing has been deleted, and a certificate the node
+holds may still be a valid credential. This step counts every failure. That
+includes those that `vx_cadno_crl_update_failures_total` leaves out because they
+came before any CRL work, such as a stored file that is not a certificate, or
+one the CA certificate did not sign. A clean that could not look the subject up,
+or take its lock, never started and counts nowhere. After a failed `delete_cert`
+or `delete_csr` the certificate is revoked, but the subject cannot enrol again.
 `VxCadnoCleanIncomplete` warns on a single failure. The `Clean failed` and
 `Bulk clean failed` warnings in the vx-cadno log name the subject and the cause.
 

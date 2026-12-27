@@ -1206,15 +1206,20 @@ type CleanOutcome struct {
 	Deleted bool
 }
 
-// Clean revokes (if signed) and removes both the certificate and any pending CSR
-// for subject. It is the "puppet cert clean" equivalent: the subject must have at
-// least a cert or CSR in storage, otherwise ErrNotFound is returned.
+// Clean revokes every certificate held for subject, as Revoke does, and removes
+// the stored certificate and any pending CSR. It is the "puppet cert clean"
+// equivalent: the subject must have at least a cert or CSR in storage, otherwise
+// ErrNotFound is returned.
+//
+// A subject with only a CSR can still hold certificates: an earlier clean may
+// have deleted the stored one and left an older one valid (#908). So those the
+// inventory lists are revoked in that case too. It normally lists none, and then
+// there is only the CSR to delete.
 //
 // Any other error means the clean is not complete and can be repeated. Nothing
-// is deleted unless the certificate was revoked, and a delete that failed leaves
-// what it was deleting, so a retry finds whatever is left and finishes the job.
-// Each failed step is counted (CleanFailures). The outcome is valid beside an
-// error.
+// is deleted unless the revocation worked, and a delete that failed leaves what
+// it was deleting, so a retry finds whatever is left and finishes the job. Each
+// failed step is counted (CleanFailures). The outcome is valid beside an error.
 func (c *CA) Clean(ctx context.Context, subject string) (CleanOutcome, error) {
 	var outcome CleanOutcome
 	if err := ValidateSubject(subject); err != nil {
@@ -1235,6 +1240,8 @@ func (c *CA) Clean(ctx context.Context, subject string) (CleanOutcome, error) {
 	// out is logged once every lock is released, the subject lock this whole
 	// closure holds included. See subjectRevocation.log.
 	var out subjectRevocation
+	// unlisted is why the inventory listed nothing for a subject with only a CSR.
+	var unlisted error
 	lockErr := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		certPEM, err := c.Storage.GetCert(ctx, subject)
 		hasCert := err == nil
@@ -1250,18 +1257,25 @@ func (c *CA) Clean(ctx context.Context, subject string) (CleanOutcome, error) {
 			return ErrNotFound
 		}
 
-		if hasCert {
-			// Revoke first, and delete nothing unless that worked: once the
-			// certificate is gone a retry finds nothing to clean, while the
-			// certificate stays a valid credential until it expires (#843).
-			//
-			// Not the public Revoke, which would take the subject lock again.
-			err := c.revokeSubject(ctx, subject, certPEM, true, &out)
-			outcome.Revoked = len(out.added) > 0
-			if err != nil {
-				c.cleanFailures.revoke.Add(1)
-				return fmt.Errorf("revoking the certificate for %s, which has been kept: %w", subject, err)
+		// Revoke first, and delete nothing unless that worked: once the
+		// certificate and the CSR are gone a retry finds nothing to clean, while
+		// a certificate stays a valid credential until it expires (#843).
+		//
+		// Not the public Revoke, which would take the subject lock again.
+		err = c.revokeSubject(ctx, subject, certPEM, true, &out)
+		outcome.Revoked = len(out.added) > 0
+		if !hasCert && errors.Is(err, ErrSubjectUnknown) {
+			// Nothing issued, so nothing to revoke. Not logged as a revocation
+			// that could not proceed, since that is what a request nobody has
+			// signed looks like.
+			unlisted, out.unknownCause, err = out.unknownCause, nil, nil
+		}
+		if err != nil {
+			c.cleanFailures.revoke.Add(1)
+			if !hasCert {
+				return fmt.Errorf("revoking the certificates issued to %s, whose pending CSR has been kept: %w", subject, err)
 			}
+			return fmt.Errorf("revoking the certificate for %s, which has been kept: %w", subject, err)
 		}
 
 		// Both deletes are tried, and either failing fails the clean. Whatever
@@ -1294,6 +1308,12 @@ func (c *CA) Clean(ctx context.Context, subject string) (CleanOutcome, error) {
 	// Whichever way the lock returned: a clean that failed may still have
 	// revoked something.
 	out.log(subject)
+	if unlisted != nil {
+		// At INFO for the reason subjectRevocation.log gives: a lost inventory
+		// looks the same, and here the clean goes on to succeed.
+		slog.Info("Clean found no inventory entry for subject, so no issued certificate to revoke",
+			"subject", subject, "error", unlisted)
+	}
 
 	if lockErr != nil {
 		return outcome, lockErr

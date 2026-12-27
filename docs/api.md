@@ -38,7 +38,7 @@ failure.
 | --- | --- | --- |
 | `GET` | `/certificate_status/{subject}` | Get status: `signed`, `requested`, or `revoked`; `404 Not Found` when the subject has neither a certificate nor a request, and `503 Service Unavailable` when either [could not be read](#when-storage-fails) |
 | `PUT` | `/certificate_status/{subject}` | Change state (`signed` or `revoked`); supports `cert_ttl` (seconds). Success is `204 No Content`. A `desired_state` other than `signed` or `revoked`, or a body that is not valid JSON, is `400 Bad Request`, and a body over 1 MiB is `413 Request Entity Too Large`. `revoked` revokes every unexpired certificate the subject holds (see [below](#what-a-revocation-by-subject-covers)). It returns `404 Not Found`, with a body naming the subject, when the inventory has no entry for it and no request is queued for it. It returns `409 Conflict` when the subject has only an unsigned CSR. This matches Puppet Server, which decides this on whether a request exists. It returns `503 Service Unavailable` when it cannot read whether one is queued, since neither other answer would be measured. It returns `409 Conflict` when the stored CRL was not signed by the CA certificate this process loaded (see the note below). It returns `503 Service Unavailable`, with the cause in the vx-cadno log, when the revocation failed for any other reason. `signed` returns `409 Conflict` when the queued CSR requests subject alternative names policy refuses ([`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr)) or extensions that disallow signing; both carry a body naming the cause. It also returns `409 Conflict` for a CSR queued under a subject ending in `.` or `-` before vx-cadno refused such names. The body begins `Subject hostname format is invalid`, as OpenVox Server's does. It says to clean the request, since nothing will make it signable. With no pending CSR, `signed` decides as OpenVox Server does, on whether the subject was ever issued. It answers `409 Conflict` with the body `Cannot sign certificate for host <subject> without a certificate request` when the subject holds a certificate or an inventory entry (so a revoked or cleaned one too). It answers `404 Not Found` when it has neither, and `503 Service Unavailable`, with the cause in the vx-cadno log, when storage could not say which. A queued CSR it will not sign for another reason is `409 Conflict` with a body giving the reason. Examples are a key below policy, a CSR that cannot be parsed or an expired CA certificate. A signature that failed, on storage, on a lock or in the CA key's signer, is `503 Service Unavailable` |
-| `DELETE` | `/certificate_status/{subject}` | Revoke + delete cert and CSR (`puppet cert clean`). Success is `204 No Content`. `404 Not Found` when the subject has neither a certificate nor a pending request. `503 Service Unavailable`, with the cause in the vx-cadno log, when any step failed: nothing is deleted unless the certificate was revoked, so repeat the request once the cause is fixed. See the note below and [Authorization tiers](#authorization-tiers) |
+| `DELETE` | `/certificate_status/{subject}` | Revoke + delete cert and CSR (`puppet cert clean`). Success is `204 No Content`. `404 Not Found` when the subject has neither a certificate nor a pending request. `503 Service Unavailable`, with the cause in the vx-cadno log, when any step failed: nothing is deleted unless the revocation worked, so repeat the request once the cause is fixed. It revokes what a [revocation by subject](#what-a-revocation-by-subject-covers) does, with only a pending request to delete too. See the note below and [Authorization tiers](#authorization-tiers) |
 | `PUT` | `/certificate_status_by_serial/{serial}` | Revoke one specific serial, rather than every certificate a subject holds. Admin-only. See [Revocation by serial](#revocation-by-serial) |
 
 `PUT` body:
@@ -59,6 +59,8 @@ A revocation by subject revokes, in one CRL update:
 So it leaves the subject nothing usable, as in OpenVox Server. That includes a certificate that a renewal replaced and left valid, which would otherwise still authenticate: admission tests the serial presented rather than whatever certificate is on disk. To retire one certificate and keep the others, [revoke it by serial](#revocation-by-serial).
 
 vx-cadno logs `Certificate revoked` at `INFO` for each serial it adds to the CRL. If it cannot list the subject's certificates, it revokes those it can still find and answers `503`: repeat the request once storage is healthy. It does the same if it cannot read the stored certificate, which could be one the inventory does not list. If it cannot read the pending list, or an older inventory line has a malformed serial, it revokes the rest, logs a warning and answers `204`. A malformed serial on the subject's newest line answers `503` instead, once the rest are revoked, and repeating the request does not clear it.
+
+A [clean](#certificate-status) revokes the same certificates, and deletes nothing if that fails. If it cannot read the stored certificate, it revokes nothing either, so to cut the subject off at once revoke it by name. A clean needs a stored certificate or a pending request to delete. For a subject with neither it answers `404` and revokes nothing, even if the inventory still lists a valid certificate. `vx-cadno-ctl revoke --certname <name>` revokes that one.
 
 A revocation's wait for the per-subject lock is not short, and it is not bounded the way you would expect. A renewal holds the lock across its own wait for the CRL lock, so a busy deployment can keep a revocation queued. vx-cadno's 60-second `lockTimeout` bounds only a wait for *another replica*, because every backend serialises callers within one process on a lock that ignores the deadline. A revocation queued behind an issuance on the same replica therefore waits as long as that issuance takes. An autosigned CSR submission holds the subject lock while it signs, and the 60-second deadline does not cancel that signature.
 
@@ -509,10 +511,11 @@ Response:
 
 Each subject goes through the same path as `DELETE
 /certificate_status/{subject}`. `cleaned` lists those that were revoked and
-deleted, `not-found` those that hold nothing, and `clean-errors` those with a
-step that failed or a name that is not a valid certname. As there, a certificate
-that could not be revoked has been kept, so clean the subjects in `clean-errors`
-again once the cause, which is in the vx-cadno log, is fixed.
+deleted, `not-found` those with neither a certificate nor a pending request
+stored, and `clean-errors` those with a step that failed or a name that is not a
+valid certname. As there, nothing is deleted for a subject whose revocation
+failed, so clean the subjects in `clean-errors` again once the cause, which is in
+the vx-cadno log, is fixed.
 
 The response comes after the last subject, and vx-cadno cannot send one more
 than 60 seconds after the request arrived. What it has revoked and deleted by
@@ -718,7 +721,12 @@ that does. With it off, the two differ as follows:
 
   It revokes [what a revocation by subject
   does](#what-a-revocation-by-subject-covers), and always the certificate in
-  storage. When the inventory has no entry for it, because the
+  storage. With only a pending request in storage, it revokes whatever the
+  inventory still lists for the subject before it deletes the request, and a
+  failure to do so keeps the request. To reject the request and revoke nothing,
+  use `DELETE /certificate_request/{subject}`.
+
+  When the inventory has no entry for it, because the
   inventory was lost or vx-cadno stopped between the two writes, vx-cadno adds
   the entry and revokes the certificate by its own serial, where
   [`PUT /certificate_status`](#certificate-status) answers `404`. It answers

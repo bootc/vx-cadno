@@ -35,6 +35,7 @@ import (
 
 	"github.com/voxpupuli/vx-cadno/internal/ca"
 	"github.com/voxpupuli/vx-cadno/internal/storage"
+	"github.com/voxpupuli/vx-cadno/internal/testutil"
 )
 
 // noListingBackend is a structured backend that cannot list a subject's
@@ -185,6 +186,73 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			return err
 		}),
 	)
+
+	Context("when a clean finds only a pending request", func() {
+		// As after a clean that revoked the newest certificate alone, once the
+		// node has submitted again.
+		request := func() {
+			GinkgoHelper()
+			csrPEM, err := testutil.GenerateCSR(subject)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.SaveCSR(ctx, subject, csrPEM)).To(Succeed())
+		}
+		failedRevokes := func() uint64 { return myCA.CleanFailures()[ca.CleanStepRevoke] }
+
+		It("revokes the certificates the inventory still lists, then deletes the request", func() {
+			older := generate(myCA, subject)
+			newer := renew(older)
+			Expect(myCA.RevokeSerial(ctx, hex(newer), true)).To(BeTrue())
+			Expect(store.DeleteCert(ctx, subject)).To(Succeed())
+			request()
+
+			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+			serials, _ := onCRL()
+			Expect(serials).To(ConsistOf(hex(older), hex(newer)))
+			Expect(loggedRevocations()).To(ConsistOf(hex(older)))
+			Expect(store.HasCSR(ctx, subject)).To(BeFalse())
+		})
+
+		It("only deletes the request when nothing was issued for the name", func() {
+			request()
+			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Deleted: true}))
+			Expect(store.HasCSR(ctx, subject)).To(BeFalse())
+			Expect(failedRevokes()).To(BeZero())
+			Expect(myCA.CRLUpdateFailures()).To(BeZero())
+			Expect(logs.String()).To(MatchRegexp(`level=INFO msg="Clean found no inventory entry .*subject=` + subject))
+			Expect(logs.String()).NotTo(ContainSubstring("revocation cannot proceed"))
+		})
+
+		DescribeTable("keeps the request when the revocation fails",
+			func(fail func(), because string) {
+				cert := generate(myCA, subject)
+				Expect(store.DeleteCert(ctx, subject)).To(Succeed())
+				request()
+				fail()
+
+				outcome, err := myCA.Clean(ctx, subject)
+				Expect(err).To(MatchError(And(ContainSubstring("whose pending CSR has been kept"), ContainSubstring(because))))
+				Expect(err).NotTo(MatchError(ca.ErrNotFound))
+				Expect(outcome).To(Equal(ca.CleanOutcome{}))
+				Expect(store.HasCSR(ctx, subject)).To(BeTrue())
+				Expect(failedRevokes()).To(BeEquivalentTo(1))
+				serials, _ := onCRL()
+				Expect(serials).NotTo(ContainElement(hex(cert)))
+			},
+			Entry("at the CRL", func() { backend.failPut = storage.KeyCRL }, "revoking serial"),
+			Entry("at the inventory", func() { backend.failGet = storage.KeyInventory }, "listing the certificates"),
+		)
+
+		It("does not revoke anything when there is no request either", func() {
+			cert := generate(myCA, subject)
+			Expect(store.DeleteCert(ctx, subject)).To(Succeed())
+			Expect(myCA.Clean(ctx, subject)).Error().To(MatchError(ca.ErrNotFound))
+			serials, _ := onCRL()
+			Expect(serials).To(BeEmpty())
+			Expect(myCA.Revoke(ctx, subject)).To(BeTrue(), "a revocation by name still can")
+			serials, _ = onCRL()
+			Expect(serials).To(ConsistOf(hex(cert)))
+		})
+	})
 
 	It("revokes what is left when the newest is revoked already", func() {
 		older := generate(myCA, subject)
@@ -389,7 +457,8 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 
 		It("keeps the certificate a clean would have deleted", func() {
 			outcome, err := myCA.Clean(ctx, subject)
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ContainSubstring("listing the certificates for subject " + subject)))
+			Expect(myCA.CleanFailures()).To(HaveKeyWithValue(ca.CleanStepRevoke, BeEquivalentTo(1)))
 			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}))
 			Expect(store.HasCert(ctx, subject)).To(BeTrue())
 		})

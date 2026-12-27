@@ -64,10 +64,10 @@ Between passes, what else verifies depends on the backend, and the difference
 cuts against the weaker scheme. On the default filesystem backend — also the
 only whole-blob backend — a verifying read happens when something drives one:
 both revocation entry points, clean (`DELETE certificate_status` and bulk
-clean, which revoke a stored certificate), a sign request for a subject with
-neither a CSR nor a stored certificate (the API's issued-subject check), the
-CSR-based renewal path, and the opt-in expired-certificate cleanup. **Auto-renewal is not one of them.** `AutoRenew` —
-the empty-body flow real agents use by default — takes the predecessor serial
+clean, for a subject with a stored certificate or a CSR), a sign request for a
+subject with neither a CSR nor a stored certificate (the API's issued-subject
+check), the CSR-based renewal path, and the opt-in expired-certificate cleanup.
+**Auto-renewal is not one of them.** `AutoRenew` — the empty-body flow real agents use by default — takes the predecessor serial
 from the presented certificate rather than the inventory, so a fleet doing
 nothing but routine renewal drives no verifying read at all.
 
