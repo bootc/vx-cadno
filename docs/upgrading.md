@@ -182,7 +182,7 @@ row of a result.
 
 If you raised `sql_request_timeout_sec` above 10, that value now takes effect. If
 you set it below 10, it now also limits logging in to the database, committing,
-and reading each row of a result, which had 10 seconds before.
+rolling back, and reading each row of a result, which had 10 seconds before.
 
 ### Kubernetes: the managed-by label and field managers
 

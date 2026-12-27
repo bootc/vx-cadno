@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -45,7 +46,8 @@ import (
 // database/sql opens some connections without a deadline. Against a server that
 // has stopped answering, each of those would wait for ever, some of them with a
 // named lock held. For those calls the driver clears the connection's deadline,
-// and postgresConn puts fallback in its place.
+// and postgresConn puts fallback in its place, and says so if that is what ends
+// the call.
 //
 // The driver notices a deadline but not a cancellation. A wait for a lock is
 // ended by hand (waitPostgresAdvisoryLock); any other statement already sent,
@@ -77,10 +79,65 @@ type postgresConnector struct {
 	timeout time.Duration
 }
 
+// postgresDeadlineSlack is how close to a context's deadline a login has to end
+// for that deadline to be what ended it. The connection has the same deadline,
+// and can notice it a moment before the context does.
+const postgresDeadlineSlack = 10 * time.Millisecond
+
+// Connect names the setting to raise if timeout is what ended the login. The
+// driver reports only "i/o timeout", whichever limit it was.
 func (c postgresConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errSQLRequestTimeout)
 	defer cancel()
-	return c.Connector.Connect(ctx)
+	conn, err := c.Connector.Connect(ctx)
+	if err == nil {
+		full, ok := conn.(*pgdriver.Conn)
+		if !ok {
+			_ = conn.Close()
+			return nil, fmt.Errorf("unexpected PostgreSQL connection type %T", conn)
+		}
+		return &postgresSession{full}, nil
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < postgresDeadlineSlack {
+		<-ctx.Done() // or there is no cause to read yet
+	}
+	// Set here, or by callCtx for the operation that needed the connection.
+	if errors.Is(context.Cause(ctx), errSQLRequestTimeout) {
+		err = fmt.Errorf("logging in did not finish within %s (sql_request_timeout_sec): %w", c.timeout, err)
+	}
+	return nil, err
+}
+
+// pgdriverConn is a name to embed pgdriver.Conn under. Its own would hide the
+// Conn method that waitPostgresAdvisoryLock needs.
+type pgdriverConn = pgdriver.Conn
+
+// postgresSession is the driver's connection with its transactions wrapped.
+type postgresSession struct{ *pgdriverConn }
+
+func (s *postgresSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := s.pgdriverConn.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &postgresTx{Tx: tx, readOnly: opts.ReadOnly}, nil
+}
+
+type postgresTx struct {
+	driver.Tx
+	readOnly bool
+}
+
+// Commit says so when the outcome is unknown. Once COMMIT has been sent, losing
+// the connection does not mean that the transaction was not saved.
+func (t *postgresTx) Commit() error {
+	err := t.Tx.Commit()
+	var refused pgdriver.Error
+	if err == nil || t.readOnly || errors.Is(err, driver.ErrBadConn) || errors.As(err, &refused) {
+		// Saved; nothing to save; never sent; or answered, with a refusal.
+		return err
+	}
+	return fmt.Errorf("the database did not confirm the commit, so the change may or may not have been saved: %w", err)
 }
 
 // postgresConn is a connection to PostgreSQL that is never without a deadline:
@@ -88,6 +145,11 @@ func (c postgresConnector) Connect(ctx context.Context) (driver.Conn, error) {
 type postgresConn struct {
 	net.Conn
 	fallback time.Duration
+	// readFallback and writeFallback are whether fallback is the limit now.
+	// Atomic because waitPostgresAdvisoryLock can close the connection while a
+	// statement is using it, and closing a TLS connection sets a deadline.
+	readFallback  atomic.Bool
+	writeFallback atomic.Bool
 }
 
 func (c *postgresConn) orFallback(t time.Time) time.Time {
@@ -98,15 +160,38 @@ func (c *postgresConn) orFallback(t time.Time) time.Time {
 }
 
 func (c *postgresConn) SetDeadline(t time.Time) error {
+	c.readFallback.Store(t.IsZero())
+	c.writeFallback.Store(t.IsZero())
 	return c.Conn.SetDeadline(c.orFallback(t))
 }
 
 func (c *postgresConn) SetReadDeadline(t time.Time) error {
+	c.readFallback.Store(t.IsZero())
 	return c.Conn.SetReadDeadline(c.orFallback(t))
 }
 
 func (c *postgresConn) SetWriteDeadline(t time.Time) error {
+	c.writeFallback.Store(t.IsZero())
 	return c.Conn.SetWriteDeadline(c.orFallback(t))
+}
+
+func (c *postgresConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	return n, c.nameLimit(err, &c.readFallback)
+}
+
+func (c *postgresConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	return n, c.nameLimit(err, &c.writeFallback)
+}
+
+// nameLimit names the setting to raise in err, if fallback is what ended the
+// read or write. A caller's deadline and a timeout in the DSN are not fallback.
+func (c *postgresConn) nameLimit(err error, limited *atomic.Bool) error {
+	if !errors.Is(err, os.ErrDeadlineExceeded) || !limited.Load() {
+		return err
+	}
+	return fmt.Errorf("no answer within %s (%w): %w", c.fallback, errSQLRequestTimeout, err)
 }
 
 // waitPostgresAdvisoryLock takes the session-level advisory lock key on conn,
@@ -144,9 +229,13 @@ func waitPostgresAdvisoryLock(ctx context.Context, conn bun.Conn, key int64) err
 		// The connection's deadline is ctx's own, and can fire a moment before it.
 		return context.DeadlineExceeded
 	case !ok && errors.Is(err, os.ErrDeadlineExceeded):
-		// Only "i/o timeout" otherwise, which reads like a network fault.
-		return fmt.Errorf("not granted within sql_request_timeout_sec (or a timeout set in the DSN); "+
-			"another vx-cadno or a migration probably holds it, or the database has stopped answering: %w", err)
+		// Without this it reads like a network fault.
+		limit := ""
+		if !errors.Is(err, errSQLRequestTimeout) {
+			limit = " (a timeout set in the DSN ran out)"
+		}
+		return fmt.Errorf("not granted in time%s; another vx-cadno or a migration probably holds it, "+
+			"or the database has stopped answering: %w", limit, err)
 	}
 	return err
 }
