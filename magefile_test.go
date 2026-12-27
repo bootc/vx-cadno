@@ -58,6 +58,9 @@ import (
 // goTestTimeout says why it is set and what it has to stay between.
 var _ = Describe("the go test time limit", func() {
 	var limit time.Duration
+	// goTestTargets are the test targets that run go test. CI runs each of them.
+	goTestTargets := []string{"Magefile", "Unit", "BackendsRedisGo",
+		"BackendsPostgres", "BackendsMySQL", "BackendsOpenBao", "BackendsEtcd"}
 
 	BeforeEach(func() {
 		var err error
@@ -102,8 +105,7 @@ var _ = Describe("the go test time limit", func() {
 			})
 		}
 		Expect(direct).To(BeEmpty(), "build the go test command with goTestArgs")
-		Expect(targets).To(ConsistOf("Magefile", "Unit", "BackendsRedisGo",
-			"BackendsPostgres", "BackendsMySQL", "BackendsOpenBao", "BackendsEtcd"))
+		Expect(targets).To(ConsistOf(goTestTargets))
 	})
 
 	// A job that ends first is cancelled, and go test never prints the stacks.
@@ -141,7 +143,11 @@ var _ = Describe("the go test time limit", func() {
 				}
 			}
 		}
-		Expect(checked).To(ContainElements("mage test:unit", "mage test:magefile", "mage test:backendsPostgres"))
+		// One missing here may only be run in a way that the pattern above does not
+		// see, such as through a matrix, and then nothing has checked its limit.
+		for _, name := range goTestTargets {
+			Expect(checked).To(ContainElement("mage test:"+strings.ToLower(name[:1])+name[1:]), "in ci.yml")
+		}
 	})
 })
 

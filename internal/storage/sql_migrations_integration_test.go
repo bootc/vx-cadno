@@ -38,6 +38,11 @@ func ensureSQLReady(b *SQLBackend) {
 	Expect(b.EnsureReady(ctx)).To(Succeed(), "EnsureReady")
 }
 
+// preparedTwiceTimeout is for a spec that prepares again a backend that
+// ensureSQLReady has prepared. That first wait can take specPatience by itself,
+// and its error says more than this limit's does, so leave it time to fail.
+const preparedTwiceTimeout = 2 * specPatience
+
 // concurrentRunnersTimeout covers the three waits of up to specPatience in a
 // sqlMigrationsConcurrentRunners spec, two to set up and one to race, with one
 // more for everything else it does.

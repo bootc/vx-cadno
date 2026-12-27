@@ -303,10 +303,9 @@ var _ = Describe("Postgres AcquireLockDistinctNames", func() {
 })
 
 var _ = Describe("Postgres EndToEndViaStorageService", func() {
-	It("round-trips through the storage service", func() {
+	It("round-trips through the storage service", func(ctx SpecContext) {
 		b := newPostgresBackend()
 		svc := NewWithBackend(b, filepath.Join(GinkgoT().TempDir(), "private"))
-		ctx := context.Background()
 
 		Expect(svc.EnsureDirs(ctx)).To(Succeed())
 		Expect(svc.SaveCACert(ctx, []byte("ca-cert-pem"))).To(Succeed())
@@ -329,7 +328,7 @@ var _ = Describe("Postgres EndToEndViaStorageService", func() {
 		csrs, _ := svc.ListCSRs(ctx)
 		Expect(len(csrs)).To(Equal(1), "ListCSRs = %v, want [node1]", csrs)
 		Expect(csrs[0]).To(Equal("node1"), "ListCSRs = %v, want [node1]", csrs)
-	})
+	}, SpecTimeout(preparedTwiceTimeout))
 })
 
 var _ = Describe("Postgres CertIndex", func() {
