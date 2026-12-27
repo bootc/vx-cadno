@@ -16,6 +16,14 @@ Puppet-compatibility names do not change: the `/puppet-ca/v1` routes, the
 Puppet CA directory layout and file names, the `puppet-ca` etcd and Redis key
 prefixes, and the `puppet_ca_*` SQL tables.
 
+### Back up first
+
+[Make a backup](backup-and-restore.md) before you upgrade: the store and the
+files outside it. That page uses the new names. On beta1, [change them as it
+says](backup-and-restore.md#on-beta1), or its commands fail: `vx-cadno-ctl` is
+still `openvox-ca-ctl` there. A backup holds the CA key, so [protect
+it](backup-and-restore.md#protecting-a-backup).
+
 ### OpenVox Server on the same host: revocations can arrive late
 
 This is not new in beta2, and it does not need the upgrade. It applies if OpenVox

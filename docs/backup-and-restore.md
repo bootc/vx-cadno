@@ -19,6 +19,18 @@ The commands use the paths and the `puppet` user of the
 [packages](systemd.md#installing-from-a-package). Change them if yours differ.
 On EL, `etc/default/vx-cadno` is `etc/sysconfig/vx-cadno`.
 
+<a id="on-beta1"></a>
+**On v1.0.0-beta1**, use the old names. In every command, path and unit name, write
+`openvox-ca` where this page has `vx-cadno`: `/etc/openvox-ca`, for example. The
+environment variables begin with `OPENVOX_CA_` instead of `VX_CADNO_`. The message
+for a new CA certificate and key is `CA bootstrapped`.
+
+Restore such a backup with v1.0.0-beta1 installed, because it has the configuration
+under the old name, and upgrade afterwards. **If you have already upgraded**, first
+remove the `vx-cadno` package on every host, without purging it. That stops vx-cadno
+and leaves the store alone. Then install the v1.0.0-beta1 package, and begin at
+[step 1](#1-stop-vx-cadno-everywhere) with the old names.
+
 On Kubernetes, or in a container, the same things need a backup: the volume that
 holds the `cadir`, the Secrets that hold keys, certificates and passwords, and the
 configuration. The database commands apply there too. This page has no commands for
