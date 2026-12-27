@@ -497,7 +497,7 @@ var _ = Describe("the real launcher, with the passphrase only in the environment
 			}
 			return frontendLive(port)
 		}, 90*time.Second, 250*time.Millisecond).Should(Succeed(),
-			"the frontend never started listening; launcher output:\n%s", &out)
+			"the frontend never answered its liveness probe; launcher output:\n%s", &out)
 
 		// And the signer really did use the passphrase from the environment:
 		// the key it bootstrapped is encrypted. Without this a server that had

@@ -120,7 +120,7 @@ func startProcessTree(env ...string) *processTree {
 		return frontendLive(t.apiPort)
 	}, 90*time.Second, 250*time.Millisecond).Should(Succeed(),
 		func() string {
-			return "the frontend never started listening; launcher output:\n" + string(t.out.Contents())
+			return "the frontend never answered its liveness probe; launcher output:\n" + string(t.out.Contents())
 		})
 	return t
 }
