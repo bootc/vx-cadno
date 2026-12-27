@@ -114,6 +114,10 @@ type refusedBlobBackend struct {
 	storage.Backend
 }
 
+// Without this, a method added to the interface would quietly turn the double
+// into a blob backend; see atomicCapBackend.
+var _ storage.InventoryStore = refusedBlobBackend{}
+
 func (refusedBlobBackend) Entries(context.Context) ([]storage.InventoryEntry, error) {
 	return nil, nil
 }
@@ -141,6 +145,10 @@ func (refusedBlobBackend) AppendEntry(context.Context, storage.CertRecord, func(
 
 func (refusedBlobBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
+}
+
+func (refusedBlobBackend) EntriesForSubject(context.Context, string) ([]storage.InventoryEntry, error) {
+	return nil, nil
 }
 
 func (refusedBlobBackend) PruneEntries(context.Context, func(storage.InventoryEntry) bool,

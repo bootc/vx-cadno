@@ -37,18 +37,18 @@ import (
 // supersededEntry records one certificate that a renewal has replaced and that
 // is to be revoked once its delay has elapsed.
 //
-// Subject is functional, not decorative: retireSupersededForSubjectLocked matches
-// on it by exact string equality, so it is the sole key by which
-// `revoke --certname` and DELETE /certificate_status find a subject's in-window
-// predecessors. It must therefore be the same validated subject string Revoke
-// will be called with. An entry carrying anything else — a differently-spelled
-// name from a future consumer, or the empty string a partly-decodable list can
-// yield — is skipped by that lookup and stays a working credential until the
-// sweep retires it.
+// Subject is functional, not decorative: pendingForSubjectLocked matches
+// on it by exact string equality, which is how `revoke --certname` and DELETE
+// /certificate_status take a subject's in-window predecessors off the list, and
+// find them at all when the inventory cannot be read. It must therefore be the
+// same validated subject string Revoke will be called with. An entry carrying
+// anything else — a differently-spelled name from a future consumer, or the
+// empty string a partly-decodable list can yield — is skipped by that lookup and
+// stays on the list until the sweep retires it.
 //
-// Revocation itself is always by Serial, which is a separate point: Revoke
-// resolves a subject to its *current* certificate, so revoking by subject here
-// would retire the replacement rather than the thing it replaced.
+// The sweep always revokes by Serial, which is a separate point: Revoke retires
+// every certificate a subject holds, so revoking by subject there would retire
+// the replacement along with the thing it replaced.
 type supersededEntry struct {
 	Serial   string    `json:"serial"`
 	Subject  string    `json:"subject"`
@@ -515,92 +515,64 @@ func (c *CA) reconcileSupersededStep(parent context.Context) (supersedeStepOutco
 	return out, err
 }
 
-// retireSupersededForSubjectLocked revokes every pending entry recorded for
-// subject, using revoke, and rewrites the list without the ones that succeeded.
-// It is a no-op when the list is empty or names no such subject.
+// pendingForSubjectLocked splits the pending-supersession list into the serials
+// recorded for subject and the entries the list keeps once those are revoked.
+// The cluster CRL lock and c.mu must both be held by the caller.
 //
-// The cluster CRL lock and c.mu must both be held by the caller, which is what
-// lets this call revokeSerialLocked directly.
+// revokeSubject reads the list as well as the inventory. The two name the same
+// certificates in ordinary use, but the list is all there is to go by when the
+// inventory cannot be read, and an entry left on it would have the sweep carry a
+// serial that is already revoked.
 //
-// Why revocation of a subject has to reach these: Revoke retires the subject's
-// *latest* serial and no other, so during an overlap window it retires the
-// replacement and leaves the certificate that replacement displaced valid —
-// with, on the re-key path, a private key of its own. An operator containing a
-// compromised node with `revoke --certname` would be told the node was revoked
-// while a second working credential for it stayed in circulation.
-//
-// This is narrower than the open question revokeLocked's godoc scopes out
-// ("retiring every unexpired serial a subject holds ... is a change to what
-// revocation means"). These serials are already scheduled for revocation by
-// this CA's own decision; bringing that forward when the subject is revoked
-// changes when it happens, not what revocation covers. A serial the subject
-// holds that was never superseded is still none of Revoke's business.
-//
-// Revoke-then-write, never write-then-revoke. An entry is removed from the list
-// only once its serial is on the CRL; one whose revocation failed stays
-// recorded so the sweep retries it. Pruning first would put a failed revocation
-// in the one state nothing recovers from — absent from the CRL and absent from
-// the only record that it is owed one — which is the same trap
-// ReconcileSuperseded's `failed` handling avoids.
-//
-// A read failure is counted and swallowed: the caller's own revocation has
-// either happened or is about to, and failing it because the pending list was
-// unreadable would turn a partial containment into no containment at all. The
-// entries stay on the list and the sweep still retires them.
-//
-// revoked reports whether any of them was added to the CRL.
-func (c *CA) retireSupersededForSubjectLocked(ctx context.Context, subject string) (revoked bool) {
+// A list that cannot be read is counted and passed over: failing the revocation
+// the caller asked for would turn a partial containment into none at all. The
+// entries stay on the list and the sweep still retires them. An entry whose
+// serial does not parse is kept for the sweep too, which discards it. out gets
+// a warning for either.
+func (c *CA) pendingForSubjectLocked(ctx context.Context, subject string, out *subjectRevocation) (mine []*big.Int, kept []supersededEntry) {
 	entries, _, err := c.readSuperseded(ctx)
 	if err != nil {
 		c.supersedeFailures.Add(1)
-		slog.Warn("Revoke: could not read pending supersessions for this subject; any predecessor "+
-			"inside its window stays valid until the sweep retires it", "subject", subject, "error", err)
-		return false
+		out.warn("Revoke: could not read pending supersessions for this subject; any predecessor "+
+			"the inventory does not list either stays valid until the sweep retires it", "error", err)
+		return nil, nil
 	}
-
-	var mine []supersededEntry
-	kept := make([]supersededEntry, 0, len(entries))
+	malformed := false
 	for _, e := range entries {
 		if e.Subject != subject {
 			kept = append(kept, e)
 			continue
 		}
-		mine = append(mine, e)
-	}
-	if len(mine) == 0 {
-		return false
-	}
-
-	var failed int
-	for _, e := range mine {
-		added, err := c.revokeSerialLocked(ctx, e.Serial)
-		if err != nil {
-			// Kept, so the sweep retries it. Logged rather than returned: the
-			// revocation the caller asked for has not happened yet and must not
-			// be lost to a predecessor that could not be retired.
-			slog.Warn("Revoke: could not retire a superseded certificate for this subject; "+
-				"it stays a valid credential until the sweep retires it",
-				"subject", subject, "serial", e.Serial, "error", err)
+		n, ok := parseSerial(e.Serial)
+		if !ok {
+			out.warn("Revoke: could not retire a superseded certificate for this subject: malformed serial",
+				"serial", e.Serial)
 			kept = append(kept, e)
-			failed++
+			malformed = true
 			continue
 		}
-		revoked = revoked || added
-		slog.Info("Revoked superseded certificate alongside its subject",
-			"subject", subject, "serial", e.Serial)
+		mine = append(mine, n)
 	}
-	if failed > 0 {
+	if malformed {
 		c.supersedeFailures.Add(1)
 	}
+	return mine, kept
+}
+
+// forgetPendingLocked rewrites the pending-supersession list as kept, once
+// subject's entries are on the CRL and never before. An entry dropped first,
+// whose revocation then failed, would be in the one state nothing recovers from:
+// absent from the CRL and absent from the only record that it is owed one, which
+// is the same trap ReconcileSuperseded's failed handling avoids. out gets a
+// warning if the rewrite fails.
+func (c *CA) forgetPendingLocked(ctx context.Context, kept []supersededEntry, out *subjectRevocation) {
 	if err := c.writeSuperseded(ctx, kept); err != nil {
 		// The revocations already landed on the CRL, so the cost of this is a
 		// list naming serials that are already revoked — which the sweep
 		// re-revokes as a no-op. Harmless, unlike the reverse ordering.
 		c.supersedeFailures.Add(1)
-		slog.Warn("Revoke: could not prune pending supersessions; the sweep will re-check them",
-			"subject", subject, "error", err)
+		out.warn("Revoke: could not prune pending supersessions; the sweep will re-check them", "error", err)
 	}
-	return revoked
 }
 
 // drainOutcome is what one drain pass did to the entries it was given. Every
@@ -749,7 +721,7 @@ func (c *CA) drainDueLocked(ctx context.Context, due []supersededEntry) drainOut
 	for _, d := range batch {
 		serials = append(serials, d.number)
 	}
-	revokedAt, err := c.appendCRLEntriesLocked(ctx, serials)
+	revokedAt, _, err := c.appendCRLEntriesLocked(ctx, serials)
 	if err != nil {
 		// All-or-nothing by construction: one re-sign covers the whole batch,
 		// so none of these is on the CRL. They stay listed and the next pass
@@ -812,10 +784,10 @@ func (c *CA) drainDueLocked(ctx context.Context, due []supersededEntry) drainOut
 //
 // This is the addition-side mirror of dropCRLEntriesLocked, which is what
 // CleanupExpiredCerts already does on the removal side: collect the serials,
-// then amend the CRL once. It lives here, beside its only caller, for the same
-// reason that one lives beside its own.
+// then amend the CRL once. The sweep and revokeSubject both use it.
 //
-// It returns the revocation time now recorded for each serial in add, keyed by
+// It returns the serials it appended, in serialHexStr form, and the revocation
+// time now recorded for each serial in add, keyed by
 // serialHexStr. Serials it appended carry this call's timestamp; serials the
 // CRL already listed carry the one it already held, so a caller projecting the
 // revocation elsewhere records when it happened rather than when it was
@@ -834,10 +806,10 @@ func (c *CA) drainDueLocked(ctx context.Context, due []supersededEntry) drainOut
 // response for every serial the new CRL revokes and the old one did not. That
 // is the whole batch, in one pass, and it is the same mechanism that already
 // covers a revocation performed on another replica.
-func (c *CA) appendCRLEntriesLocked(ctx context.Context, add []*big.Int) (map[string]time.Time, error) {
+func (c *CA) appendCRLEntriesLocked(ctx context.Context, add []*big.Int) (revokedAt map[string]time.Time, appended []string, err error) {
 	stored, err := c.readStoredCRL(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	listed := make(map[string]time.Time, len(stored.own.RevokedCertificateEntries))
@@ -846,9 +818,8 @@ func (c *CA) appendCRLEntriesLocked(ctx context.Context, add []*big.Int) (map[st
 	}
 
 	now := time.Now()
-	revokedAt := make(map[string]time.Time, len(add))
+	revokedAt = make(map[string]time.Time, len(add))
 	revoked := stored.own.RevokedCertificateEntries
-	appended := 0
 	for _, n := range add {
 		key := serialHexStr(n)
 		if at, already := listed[key]; already {
@@ -861,21 +832,21 @@ func (c *CA) appendCRLEntriesLocked(ctx context.Context, add []*big.Int) (map[st
 			SerialNumber:   n,
 			RevocationTime: now,
 		})
-		appended++
+		appended = append(appended, key)
 	}
-	if appended == 0 {
+	if len(appended) == 0 {
 		// Every serial was already on the CRL, so there is nothing to sign.
 		// This is the idempotent re-run — another replica finished the work, or
 		// an earlier pass wrote the CRL and then failed to prune the list — and
 		// it must not cost a signature, which on a Transit-backed key is a
 		// remote round trip and on every backend a CRL write the fleet re-reads.
-		return revokedAt, nil
+		return revokedAt, nil, nil
 	}
 
 	if err := c.signCRLLocked(ctx, stored, revoked); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return revokedAt, nil
+	return revokedAt, appended, nil
 }
 
 // PendingSupersessions returns the number of certificates currently recorded

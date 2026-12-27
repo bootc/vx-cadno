@@ -178,6 +178,18 @@ func entriesOf(recs []indexedRecord) []InventoryEntry {
 	return entries
 }
 
+// entriesForSubject returns those of entries that are for subject, in the order
+// given.
+func entriesForSubject(entries []InventoryEntry, subject string) []InventoryEntry {
+	var mine []InventoryEntry
+	for _, e := range entries {
+		if e.Subject == subject {
+			mine = append(mine, e)
+		}
+	}
+	return mine
+}
+
 // parseInventoryRecords parses an inventory.txt blob into projection-less
 // records. Malformed lines are rejected so a corrupt import fails loudly
 // rather than silently dropping entries.

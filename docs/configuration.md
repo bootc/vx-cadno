@@ -860,15 +860,10 @@ The window does not cover three things:
   on a replica that has not synced.
 
   If you are locking out a compromised
-  node rather than retiring one certificate, check the inventory for other live
-  serials for that subject and retire each one with
-  `vx-cadno-ctl revoke --serial <hex>`; see
-  [revocation by serial](api.md#revocation-by-serial).
-
-  `vx-cadno-ctl clean` is not a substitute. It revokes the subject's
-  predecessors still on the pending-supersession list and the most recently
-  issued serial, and removes the stored certificate. Any other serial of that
-  subject stays valid.
+  node, revoke it by name. `vx-cadno-ctl revoke --certname` and `vx-cadno-ctl
+  clean` both revoke [every unexpired certificate the subject
+  holds](api.md#what-a-revocation-by-subject-covers). `vx-cadno-ctl revoke
+  --serial <hex>` retires that one certificate and leaves the others valid.
 - **A renewal that coincides with a storage read failure.** That re-read is
   best-effort: if it fails, the check falls back to the CRL already in memory
   rather than refusing every renewal in the fleet over a transient backend
@@ -1250,9 +1245,9 @@ Being declarative cuts both ways, so the differences between these cases matter:
 >
 > Grep for that message alongside a rising
 > `vx_cadno_crl_chain_refresh_failures_total`. The warning names the serial.
-> Revoking by subject will not reach it: after the renewal, `revoke --certname`
-> retires the replacement instead. Retire the superseded certificate with
-> `vx-cadno-ctl revoke --serial <hex>` if the window mattered.
+> Retire the superseded certificate with `vx-cadno-ctl revoke --serial <hex>` if
+> the window mattered. Do not use `revoke --certname` for it, which would revoke
+> the replacement too.
 >
 > Under the default 24-hour window the renewal only records the predecessor and
 > touches neither the CRL nor the chain file. The revocation comes later, from
@@ -1911,6 +1906,7 @@ stateDiagram-v2
   Current --> Kept: same-key renewal, revoke_on_auto_renew false
   Pending --> Revoked: first sweep after the window ends
   Pending --> Revoked: subject revoked or cleaned
+  Kept --> Revoked: subject revoked or cleaned
   Kept --> Expired: reaches its own expiry date
   Revoked --> [*]
   Expired --> [*]
@@ -1924,7 +1920,7 @@ same as leaving it unset.
 Two other settings can still leave a predecessor valid:
 
 - `revoke_on_auto_renew: false` keeps a same-key renewal's predecessor until it
-  expires (see the table below).
+  expires, or its subject is revoked or cleaned (see the table below).
 - A `managed_certs` entry's own `revoke_after` sets the window for that
   certificate in place of this one.
 
@@ -1954,7 +1950,7 @@ Two settings, two questions:
 
 | Setting | Question |
 | --- | --- |
-| `revoke_on_auto_renew` | *Whether* a same-key renewal retires its predecessor at all: an agent's auto-renewal, or an operator's `POST /renew` with an empty body. `false` keeps it valid until it naturally expires and records nothing. |
+| `revoke_on_auto_renew` | *Whether* a same-key renewal retires its predecessor at all: an agent's auto-renewal, or an operator's `POST /renew` with an empty body. `false` keeps it valid until it expires, or its subject is revoked or cleaned, and records nothing. |
 | `superseded_cert_revoke_after_sec` | *When*, on every path that retires a predecessor: both agent renewal paths, an operator's `POST /renew`, and the managed-certificate reconcile. `0` means inside the renewal call; unset means 24 hours later. A `managed_certs` entry can override it per certificate with `revoke_after`. |
 
 With `revoke_on_auto_renew: false` the auto-renewal path records nothing,
@@ -2007,11 +2003,11 @@ Before you rely on it:
   re-runs the Kubernetes export for targets carrying the CRL and, on etcd, adds
   a revision of the CRL.
 - **Revoking a subject retires its pending predecessor too.** `revoke --certname`
-  and `DELETE /certificate_status` retire the subject's current certificate
-  *and* anything of that subject's still inside its window, in the same call.
-  Otherwise containing a compromised node would leave a second working
-  credential for it in circulation. A predecessor whose supersession was never
-  recorded is not reachable that way; see the failure counter below.
+  and `DELETE /certificate_status` retire [every unexpired certificate the
+  subject holds](api.md#what-a-revocation-by-subject-covers), in the same call.
+  That includes anything of that subject's still inside its window. Otherwise
+  containing a compromised node would leave a second working credential for it in
+  circulation.
 - **A superseded certificate cannot renew itself.** It is absent from the CRL
   for the length of its window, so the renewal paths check the pending list as
   well. Without that, the credential the window keeps alive could mint a fresh
@@ -2163,8 +2159,8 @@ certificate logs the displaced serial; see [When something goes
 wrong](#when-something-goes-wrong) below for that line and the command that
 retires it. **The reverse is silent.** Neither the renewal nor the auto-renewal
 path consults `managed_certs`. An agent renewing under that certname therefore
-takes `cert/<certname>` back with nothing logged at all, leaving the managed
-certificate reachable only by serial. What shows it is a second inventory row
+takes `cert/<certname>` back with nothing logged at all, and revoking either by
+certname revokes both. What shows it is a second inventory row
 under the certname, and the component's own failure once its store is next
 reconciled over. Give a managed certificate a certname nothing else enrols
 under.
@@ -2579,11 +2575,11 @@ grant.
 
 If vx-cadno holds a certificate at this certname that the entry's own store
 cannot account for (a Secret that was emptied, a file that will not parse), the
-issuance goes ahead and the replaced certificate **stays valid**. It is
-addressable by serial rather than by name, because `revoke --certname` now
-resolves to the new one. vx-cadno logs the displaced serial and the command that
-retires it. The certificate also keeps its own inventory row, so an operator who
-missed that line finds it as a second row under one certname:
+issuance goes ahead and the replaced certificate **stays valid**. Retire it by
+serial, because `revoke --certname` would revoke the new one as well. vx-cadno
+logs the displaced serial and the command that retires it. The certificate also
+keeps its own inventory row, so an operator who missed that line finds it as a
+second row under one certname:
 
 ```bash
 vx-cadno-ctl revoke --serial <hex>
@@ -3527,8 +3523,9 @@ certificate request (allow_duplicate_certs)`, with `subject`, `state` and the
   `GET /certificate/{subject}` serves, until the new request is signed over it.
 
   That signing (immediate, if the request is autosigned) does not revoke the
-  certificate it replaces, which stays valid until it expires or is revoked by
-  serial (see [revocation by serial](api.md#revocation-by-serial)). OpenVox
+  certificate it replaces, which stays valid until it expires or is revoked.
+  Revoking the name revokes both; to revoke only the old one, [use its
+  serial](api.md#revocation-by-serial). OpenVox
   Server behaves the same way, and its documentation for the setting asks the
   operator to clean the old certificate before signing the new request.
 

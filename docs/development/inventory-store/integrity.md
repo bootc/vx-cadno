@@ -64,10 +64,10 @@ Between passes, what else verifies depends on the backend, and the difference
 cuts against the weaker scheme. On the default filesystem backend — also the
 only whole-blob backend — a verifying read happens when something drives one:
 both revocation entry points, clean (`DELETE certificate_status` and bulk
-clean, which revoke a stored certificate), a sign request for a subject with
-neither a CSR nor a stored certificate (the API's issued-subject check), the
-CSR-based renewal path, and the opt-in expired-certificate cleanup. **Auto-renewal is not one of them.** `AutoRenew` —
-the empty-body flow real agents use by default — takes the predecessor serial
+clean, for a subject with a stored certificate or a CSR), a sign request for a
+subject with neither a CSR nor a stored certificate (the API's issued-subject
+check), the CSR-based renewal path, and the opt-in expired-certificate cleanup.
+**Auto-renewal is not one of them.** `AutoRenew` — the empty-body flow real agents use by default — takes the predecessor serial
 from the presented certificate rather than the inventory, so a fleet doing
 nothing but routine renewal drives no verifying read at all.
 
@@ -106,8 +106,9 @@ read, a mismatch included. A refused start aborts before the metrics listener bi
 
 Several read paths do not verify at all. `SerialExists` reads through
 `inventoryEntriesLocked`, which checks nothing on any backend.
-`SubjectForSerial` and `LatestSerialForSubject` verify on the blob path but not
-on `InventoryStore` backends — deliberately, because re-verifying would cost a
+`SubjectForSerial`, `LatestSerialForSubject` and `EntriesForSubject`, which
+chooses what a revocation by name revokes, verify on the blob path but not on
+`InventoryStore` backends — deliberately, because re-verifying would cost a
 second full fetch of every row, as `SubjectForSerial`'s comment sets out at
 length. `CertStatuses`, which answers the certificate-status listing, reads the
 index without checking it. And the append path does not verify before it writes;

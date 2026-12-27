@@ -521,11 +521,10 @@ func newRevokeCmd() *cobra.Command {
 		Short: "Revoke a certificate, by subject name or by serial number",
 		Long: `Revoke a certificate.
 
-With --certname, the certificate revoked is the one most recently issued for
-that name. With --serial, it is that exact certificate, whether or not a newer
-one has since been issued for the same name — which is the only way to retire a
-superseded certificate, since asking for the subject would revoke its live
-replacement instead.
+With --certname, every certificate for that name that has not expired is
+revoked, including any that a renewal replaced and left valid. With --serial, it
+is that exact certificate and no other, which is how to retire a superseded
+certificate and keep its replacement in use.
 
 A serial that is still the certificate stored for its subject is refused, since
 --certname already covers that case and a mistyped digit should not take a
@@ -585,7 +584,7 @@ what you meant.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&certname, "certname", "", "Subject name to revoke (revokes its most recent certificate)")
+	cmd.Flags().StringVar(&certname, "certname", "", "Subject name to revoke (revokes every unexpired certificate issued for it)")
 	cmd.Flags().StringVar(&serial, "serial", "", "Hexadecimal serial number of the exact certificate to revoke")
 	cmd.Flags().BoolVar(&force, "force", false, "With --serial, revoke even if it is the certificate currently stored for its subject")
 	cmd.MarkFlagsMutuallyExclusive("certname", "serial")

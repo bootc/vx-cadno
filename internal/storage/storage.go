@@ -665,6 +665,43 @@ func (s *StorageService) LatestSerialForSubject(ctx context.Context, subject str
 	return latestSerialFromBlob(data, subject)
 }
 
+// EntriesForSubject returns every inventory entry for subject, current or
+// historical, in issuance order: the last is the one LatestSerialForSubject
+// names. Wraps fs.ErrNotExist when the subject has no entry.
+//
+// Integrity is as LatestSerialForSubject's: the blob form is verified first, so
+// an altered inventory surfaces ErrInventoryTampered, and an InventoryStore's
+// rows are not. SubjectForSerial's comment says why.
+func (s *StorageService) EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error) {
+	var entries []InventoryEntry
+	if store, ok := asInventoryStore(s.backend); ok {
+		s.inventoryMu.RLock()
+		defer s.inventoryMu.RUnlock()
+		var err error
+		if entries, err = store.EntriesForSubject(ctx, subject); err != nil {
+			return nil, err
+		}
+	} else {
+		data, err := s.ReadInventory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		all, unparseable := parseInventoryBlobCounting(data)
+		if unparseable > 0 {
+			// Only revocation lists a subject, and one of these could be a
+			// certificate it was asked to revoke.
+			slog.Warn("Inventory contains unparseable lines; a certificate listed on one is not revoked by name",
+				"subject", subject, "count", unparseable, "first_line", firstUnparseableLine(data),
+				"remedy", "correct the lines in inventory.txt, accept the change with 'vx-cadno rebuild-inventory-hmac', then repeat the revocation")
+		}
+		entries = entriesForSubject(all, subject)
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("subject %s not found in inventory: %w", subject, fs.ErrNotExist)
+	}
+	return entries, nil
+}
+
 func (s *StorageService) ReadInventory(ctx context.Context) ([]byte, error) {
 	s.inventoryMu.RLock()
 	defer s.inventoryMu.RUnlock()
@@ -833,6 +870,21 @@ func parseInventoryBlobCounting(data []byte) (entries []InventoryEntry, unparsea
 		unparseable++
 	}
 	return entries, unparseable
+}
+
+// firstUnparseableLine returns the number, counting from 1, of the first line
+// parseInventoryBlobCounting discards, or 0 if there is none. It is a pass of its
+// own because only a warning needs it.
+func firstUnparseableLine(data []byte) int {
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if _, ok := parseBlobInventoryEntry(line); !ok {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // PruneInventory removes every inventory entry for which keep returns false,

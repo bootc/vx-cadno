@@ -51,6 +51,10 @@ func (b failEntriesBackend) LatestSerialForSubject(context.Context, string) (str
 	return "", nil
 }
 
+func (b failEntriesBackend) EntriesForSubject(context.Context, string) ([]InventoryEntry, error) {
+	return nil, nil
+}
+
 func (b failEntriesBackend) PruneEntries(context.Context, func(InventoryEntry) bool,
 	func([]byte, InventoryEntry) []byte,
 ) ([]InventoryEntry, error) {
@@ -96,6 +100,10 @@ func (emptyEntriesBackend) AppendEntry(context.Context, CertRecord, func([]byte)
 
 func (emptyEntriesBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
+}
+
+func (emptyEntriesBackend) EntriesForSubject(context.Context, string) ([]InventoryEntry, error) {
+	return nil, nil
 }
 
 func (emptyEntriesBackend) PruneEntries(context.Context, func(InventoryEntry) bool,

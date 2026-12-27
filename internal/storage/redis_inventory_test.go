@@ -140,6 +140,12 @@ var _ = Describe("RedisInventoryStore", func() {
 		Expect(err).To(MatchError(fs.ErrNotExist))
 	})
 
+	It("lists every entry of a subject, oldest first, and no other subject's", func() {
+		svc, _, _, stop := newRedisInventoryService()
+		defer stop()
+		expectEntriesForSubject(context.Background(), svc)
+	})
+
 	It("reads a touched-but-empty inventory as present and empty, not absent", func() {
 		ctx := context.Background()
 		_, cli, stop := newMiniredis()

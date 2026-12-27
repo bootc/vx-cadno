@@ -467,7 +467,7 @@ var _ = Describe("drainDueLocked", func() {
 			myCA.mu.Lock()
 			defer myCA.mu.Unlock()
 			var err error
-			got, err = myCA.appendCRLEntriesLocked(ctx,
+			got, _, err = myCA.appendCRLEntriesLocked(ctx,
 				[]*big.Int{leaves[0].SerialNumber, leaves[1].SerialNumber})
 			return err
 		})).To(Succeed())

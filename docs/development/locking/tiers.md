@@ -500,13 +500,13 @@ signature rather than the whole request. It is the reason the CRL, not OCSP
 response lifetime, is what a revocation is ultimately enforced by.
 
 `c.mu` is non-reentrant. The same `...Locked` suffix convention applies: e.g.
-`revokeLocked` requires the cluster `crl` lock **and** `c.mu`; each `...Locked`
+`revokeNumbersLocked` requires the cluster `crl` lock **and** `c.mu`; each `...Locked`
 function's comment states exactly which locks its caller must hold.
 
 `RevokeSerial` takes the `crl` lock and then `c.mu`, in that order. It does
 **not** take a subject lock, which `Revoke` acquires outside both: a revocation
 by serial has no subject to lock, the serial being the identifier precisely
-because the name now resolves to a different certificate. It does take the `crl`
+because the name covers other certificates too. It does take the `crl`
 lock through `withCRLLockCounted`, as `Revoke` does, so a lock it cannot take
 moves `crl_update_failures`. Its checks run inside the locks for the reason
 rule 3 exists: the subject a serial belongs

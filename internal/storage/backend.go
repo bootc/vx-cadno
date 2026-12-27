@@ -528,6 +528,13 @@ type InventoryStore interface {
 	// subject. Wraps os.ErrNotExist when the subject has no entry.
 	LatestSerialForSubject(ctx context.Context, subject string) (string, error)
 
+	// EntriesForSubject returns every entry for subject in issuance order, and
+	// none, without an error, when it has no entry. Like LatestSerialForSubject
+	// it is unverified. Only the SQL backends index it: the etcd and redis
+	// by-subject index holds the newest serial alone, so there it reads the
+	// whole inventory, as SubjectForSerial does.
+	EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error)
+
 	// PruneEntries removes every entry for which keep returns false and
 	// rewrites the integrity head over the survivors. advanceHead advances the
 	// hash chain by one entry from the previous head (nil for the first

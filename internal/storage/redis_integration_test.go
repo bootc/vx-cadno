@@ -291,6 +291,7 @@ var _ = Describe("RedisIntegrationInventoryStore", func() {
 		serial, err := svc.LatestSerialForSubject(ctx, "node1")
 		Expect(err).NotTo(HaveOccurred(), "LatestSerialForSubject")
 		Expect(serial).To(Equal("0003"), "node1's newest issuance wins")
+		expectEntriesForSubject(ctx, svc)
 
 		// The blob key must be a bare presence marker now: this is the O(1)
 		// append the issue is about.

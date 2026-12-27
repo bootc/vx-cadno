@@ -72,8 +72,8 @@ import (
 // deliberately replaced is noise, not signal. It is supposed to expire.
 //
 // What displacement does leave is narrower and not a metrics problem. The
-// displaced certificate stays valid, keeps its inventory row, and is no longer
-// what `revoke --certname` resolves to -- so retiring it early needs its
+// displaced certificate stays valid and keeps its inventory row, and `revoke
+// --certname` would revoke its replacement too -- so retiring it early needs its
 // serial, which warnIfDisplacingUnderSubjectLock logs at the time along with
 // the remedy. An operator who missed that line can still find it as a second
 // inventory row under one subject. That is a discoverability wrinkle in a

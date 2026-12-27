@@ -912,6 +912,8 @@ var _ = Describe("EtcdInventoryStore", func() {
 		serial, err := svc.LatestSerialForSubject(ctx, "node1")
 		Expect(err).NotTo(HaveOccurred(), "LatestSerialForSubject")
 		Expect(serial).To(Equal("0003"), "node1's later issuance wins")
+		expectEntriesForSubject(ctx, svc)
+
 		_, err = svc.LatestSerialForSubject(ctx, "unknown")
 		Expect(err).To(MatchError(fs.ErrNotExist), "unknown subject must wrap fs.ErrNotExist")
 	})

@@ -134,7 +134,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 		Expect(entries[0].NotAfter).To(Equal(cert.NotAfter.UTC().Format(storage.InventoryTimeFormat)))
 
 		Expect(ocspStatusFor(myCA, cert)).To(Equal(xocsp.Revoked))
-		Expect(logs.String()).To(ContainSubstring("the stored certificate had no inventory entry"))
+		Expect(logs.String()).To(ContainSubstring("The stored certificate had no inventory entry"))
 		Expect(logs.String()).NotTo(ContainSubstring("revocation cannot proceed"), "it did")
 	})
 
@@ -149,9 +149,8 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 		Expect(revoked(older)).To(BeTrue(), "the newest one on record")
 	})
 
-	// The certificate on record is revoked first. The caller counts that
-	// revocation, so it has to be reported whatever then becomes of the stored
-	// certificate.
+	// The caller counts a revocation, so it has to be reported whatever becomes
+	// of the stored certificate.
 	Context("when only the certificate on record is newly revoked", func() {
 		var older, newer *x509.Certificate
 
@@ -187,13 +186,8 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 			Entry("another CA certificate signed it", func() {
 				putStored(generate(newCA(storage.New(GinkgoT().TempDir())), subject))
 			}, "was not signed by the CA certificate"),
-			// As below, the serial on record takes two reads to find.
-			Entry("looking its serial up fails", func() { backend.failGet, backend.getsLeft = storage.KeyInventory, 2 },
-				"looking up serial"),
 			Entry("adding its entry fails", func() { backend.failAppend = storage.KeyInventory },
 				"to the inventory: simulated"),
-			Entry("the second CRL write fails", func() { backend.failPut, backend.putsLeft = storage.KeyCRL, 1 },
-				"revoking serial"),
 		)
 	})
 
@@ -241,19 +235,21 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 	// Dropping any of these errors would delete a certificate that is still a
 	// valid credential, which is what #843 reports.
 	DescribeTable("keeps the certificate when storage fails, and finishes when repeated",
-		func(arm func(), because string, entriesLeft int) {
+		func(arm func(), because string, already bool, entriesLeft int) {
 			cert := generate(myCA, subject)
 			forget(cert)
 			arm()
 
-			Expect(myCA.Clean(ctx, subject)).Error().To(MatchError(And(
+			outcome, err := myCA.Clean(ctx, subject)
+			Expect(err).To(MatchError(And(
 				ContainSubstring(because), ContainSubstring("which has been kept"))))
+			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: already}))
 			Expect(myCA.CleanFailures()).To(HaveKeyWithValue(ca.CleanStepRevoke, uint64(1)))
 			Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 1))
 
 			*backend = cleanFailBackend{Backend: backend.Backend}
 			Expect(store.HasCert(ctx, subject)).To(BeTrue())
-			Expect(revoked(cert)).To(BeFalse())
+			Expect(revoked(cert)).To(Equal(already))
 			Expect(store.InventoryEntries(ctx)).To(HaveLen(entriesLeft))
 
 			Expect(myCA.Clean(ctx, subject)).Error().To(Succeed())
@@ -261,14 +257,12 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 			Expect(revoked(cert)).To(BeTrue())
 			Expect(store.InventoryEntries(ctx)).To(HaveLen(1), "the entry is added once")
 		},
-		// The subject's newest entry is looked up first, in two reads: one to
-		// verify the inventory and one to search it.
-		Entry("looking the serial up", func() { backend.failGet, backend.getsLeft = storage.KeyInventory, 2 },
-			"looking up serial", 0),
+		Entry("listing the subject's certificates", func() { backend.failGet = storage.KeyInventory },
+			"listing the certificates", true, 0),
 		Entry("adding the entry", func() { backend.failAppend = storage.KeyInventory },
-			"to the inventory: simulated", 0),
+			"to the inventory: simulated", false, 0),
 		Entry("writing the CRL", func() { backend.failPut = storage.KeyCRL },
-			"revoking serial", 1),
+			"revoking serial", false, 1),
 	)
 
 	It("is not found by a revocation by subject, which logs the missing file", func() {

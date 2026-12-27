@@ -367,21 +367,16 @@ var _ = Describe("OnDestructiveOperation", func() {
 			Entry("through PUT /clean", cleanBulk, map[string]int{"revoke": 1, "clean": 1}),
 		)
 
-		// The superseded certificate is revoked first, so a request can revoke
-		// it and then fail. That credential is out of service all the same.
+		// With neither the inventory nor the stored certificate to go by, the
+		// superseded certificate is still found on its own list and revoked, and
+		// the request then fails. That credential is out of service all the same.
 		DescribeTable("counts the node when only the older certificate could be revoked",
 			func(act func(string) bool) {
-				crlWrites := 0
-				backend.before = func(op, key string) error {
-					if op == "put" && key == storage.KeyCRL {
-						if crlWrites++; crlWrites == 2 {
-							return errStorageDown
-						}
-					}
-					return nil
-				}
+				backend.get[storage.KeyInventory] = errStorageDown
+				Expect(myCA.Storage.SaveCert(ctx, "node1.test", []byte("not a certificate"))).To(Succeed())
 				Expect(act("node1.test")).To(BeFalse())
-				Expect(crlWrites).To(Equal(2))
+				Expect(myCA.PendingSupersessions(ctx)).To(BeZero(), "the older one was revoked")
+				Expect(myCA.IsRevokedSerial(ctx, replacement.SerialNumber)).To(BeFalse(), "and the newer was not")
 				Expect(reported).To(Equal(map[string]int{"revoke": 1}))
 			},
 			Entry("through PUT", func(subject string) bool { return revoke(subject) == http.StatusNoContent }),
@@ -402,12 +397,16 @@ var _ = Describe("OnDestructiveOperation", func() {
 			// it, which the third deletes.
 			pending("node1.test")
 			crlWrites, csrDeletes := 0, 0
+			stored, err := myCA.Storage.GetCert(ctx, "node1.test")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(myCA.Storage.SaveCert(ctx, "node1.test", []byte("not a certificate"))).To(Succeed())
+			backend.get[storage.KeyInventory] = errStorageDown
 			backend.before = func(op, key string) error {
 				switch {
 				case op == "put" && key == storage.KeyCRL:
-					if crlWrites++; crlWrites == 2 {
-						return errStorageDown
-					}
+					crlWrites++
+					clear(backend.get)
+					return backend.Backend.Put(ctx, storage.CertKey("node1.test"), stored, storage.BlobPublic)
 				case op == "delete" && key == storage.CSRKey("node1.test"):
 					if csrDeletes++; csrDeletes == 1 {
 						return errStorageDown
@@ -417,7 +416,7 @@ var _ = Describe("OnDestructiveOperation", func() {
 			}
 			Expect(serve("PUT", "/puppet-ca/v1/clean",
 				bulkCleanBody("node1.test", "node1.test", "node1.test"))).To(Equal(http.StatusOK))
-			Expect(crlWrites).To(Equal(3))
+			Expect(crlWrites).To(Equal(2))
 			Expect(csrDeletes).To(Equal(2))
 			Expect(reported).To(Equal(map[string]int{"revoke": 1, "clean": 1}))
 		})

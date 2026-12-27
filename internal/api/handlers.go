@@ -618,10 +618,9 @@ type PutStatusBySerialBody struct {
 // handlePutStatusBySerial revokes one specific serial number.
 //
 // The subject-keyed PUT /certificate_status/{subject} cannot express this: it
-// resolves to whatever serial is newest for the name, so a superseded
-// certificate becomes unreachable as soon as a replacement exists — and asking
-// for the subject then revokes the replacement instead, which is worse than
-// doing nothing. This route exists for that state and no other, which is why it
+// revokes every certificate held for the name, so retiring a superseded one that
+// way takes its working replacement with it. This route retires one certificate
+// and leaves the rest, and does nothing else, which is why it
 // accepts only desired_state "revoked": there is no by-serial signing operation
 // for the field to select between, and rejecting the rest keeps an unrecognised
 // value from being read as a request to revoke.

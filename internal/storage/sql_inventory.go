@@ -385,6 +385,29 @@ func (b *SQLBackend) LatestSerialForSubject(ctx context.Context, subject string)
 	return row.Serial, nil
 }
 
+// EntriesForSubject returns every entry for subject in issuance order, through
+// the index on subject.
+func (b *SQLBackend) EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error) {
+	ctx, cancel := b.callCtx(ctx)
+	defer cancel()
+
+	var rows []sqlInventoryRow
+	if err := b.db.NewSelect().
+		Model(&rows).
+		Column(inventoryEntryColumns...).
+		Where("subject = ?", subject).
+		Order("id ASC").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+	entries := make([]InventoryEntry, len(rows))
+	for i, r := range rows {
+		entries[i] = r.entry()
+	}
+	// MySQL compares by the database's collation, and its default ignores case.
+	return entriesForSubject(entries, subject), nil
+}
+
 // PruneEntries removes the rows for which keep returns false and rewrites the
 // integrity head over the survivors in a single transaction, so a concurrent
 // reader on another replica never observes the rows and the chained head out of

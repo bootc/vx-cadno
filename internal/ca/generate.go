@@ -297,10 +297,9 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 		// Revoke phase. CRL lock outside c.mu, matching AutoRenew.
 		//
 		// The serial comes from the stored certificate, not from
-		// LatestSerialForSubject: revokeLocked resolves the latter, and
-		// revoke.go warns against exactly that for replacement paths, because
-		// the inventory's newest row for a subject and the certificate actually
-		// in storage can differ. Revoking the wrong serial is irreversible.
+		// LatestSerialForSubject, because the inventory's newest row for a
+		// subject and the certificate actually in storage can differ. Revoking
+		// the wrong serial is irreversible.
 		if replacing {
 			if err := c.Storage.WithLock(ctx, lockNameCRL, func() error {
 				c.mu.Lock()
@@ -460,7 +459,7 @@ func (c *CA) storedCertSerialLocked(ctx context.Context, subject string) (string
 		}
 		if serial == nil {
 			// The one case here that a clean can still deal with: it has no
-			// serial to check, so it revokes the newest one on record.
+			// serial to check, so it revokes the ones on record.
 			return "", fmt.Errorf("the stored certificate for %s cannot be parsed (%v); remove it from the "+
 				"cadir (or with 'vx-cadno-ctl clean --certname %s', which needs a running server) "+
 				"and retry", subject, err, subject)
