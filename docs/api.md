@@ -576,6 +576,11 @@ the route answers `500` and issues nothing. If issuing the certificate then
 fails, the key file stays in `private/` until the next request for that subject
 replaces it.
 
+If the client disconnects after the certificate is signed, vx-cadno still
+finishes issuing it, and the same request then answers `409`. The key is in
+`private/` on the replica that served the request. To get a new key and
+certificate instead, clean the subject and send the request again.
+
 It refuses the subject `ca` with `400`, before any key is generated. The key it
 writes for a subject goes to `private/<subject>_key.pem` under the cadir, so the
 key for `ca` would be `private/ca_key.pem`: a leaf key under the CA key's own
@@ -739,8 +744,9 @@ that does. With it off, the two differ as follows:
   failure to do so keeps the request. To reject the request and revoke nothing,
   use `DELETE /certificate_request/{subject}`.
 
-  When the inventory has no entry for it, because the
-  inventory was lost or vx-cadno stopped between the two writes, vx-cadno adds
+  When the inventory has no entry for it, because the inventory was lost or an
+  [earlier version was interrupted](upgrading.md#certificates-stored-without-an-inventory-entry)
+  between the two writes, vx-cadno adds
   the entry and revokes the certificate by its own serial, where
   [`PUT /certificate_status`](#certificate-status) answers `404`. It answers
   `503` when it cannot: the stored file is not a readable certificate, or

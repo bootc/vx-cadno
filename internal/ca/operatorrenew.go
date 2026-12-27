@@ -167,6 +167,9 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 			}
 		}
 
+		finishCtx, cancelFinish := finishContext(ctx) // as in Renew
+		defer cancelFinish()
+
 		certPEM, err := func() ([]byte, error) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -177,7 +180,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 			// A re-key removes any request queued for the subject, as Renew
 			// does; a same-key reissue leaves it, as AutoRenew does.
 			if csr != nil {
-				if err := c.Storage.DeleteCSR(ctx, subject); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if err := c.Storage.DeleteCSR(finishCtx, subject); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					slog.Warn("Could not delete pending CSR after renewal", "subject", subject, "error", err)
 				}
 			}
@@ -194,7 +197,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 		// Best effort, as on both agent paths: supersedeReplaced counts the
 		// failure, and the renewal stands.
 		for _, oldSerial := range replaced {
-			if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
+			if err := c.supersedeReplaced(finishCtx, subject, oldSerial); err != nil {
 				slog.Warn("RenewStored: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
 			}
 		}

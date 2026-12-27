@@ -172,6 +172,12 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		return csrPEM
 	}
+	// queue leaves a request pending for subject, which generate and a renewal
+	// with a CSR both remove.
+	queue := func() {
+		GinkgoHelper()
+		Expect(store.SaveCSR(ctx, subject, newCSR())).To(Succeed())
+	}
 	// first gives subject the certificate that a renewal then replaces.
 	first := func() *x509.Certificate {
 		GinkgoHelper()
@@ -192,6 +198,7 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		return func(ctx context.Context) ([]byte, error) { return myCA.Sign(ctx, subject) }, ""
 	}}
 	generate := operation{func() (func(context.Context) ([]byte, error), string) {
+		queue()
 		return func(ctx context.Context) ([]byte, error) {
 			res, err := myCA.Generate(ctx, subject, nil)
 			if err != nil {
@@ -202,6 +209,7 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 	}}
 	renew := operation{func() (func(context.Context) ([]byte, error), string) {
 		old, csrPEM := first(), newCSR()
+		queue()
 		return func(ctx context.Context) ([]byte, error) { return myCA.Renew(ctx, subject, csrPEM, old) }, hex(old)
 	}}
 	autoRenew := operation{func() (func(context.Context) ([]byte, error), string) {
@@ -210,6 +218,7 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 	}}
 	renewStored := operation{func() (func(context.Context) ([]byte, error), string) {
 		old, csrPEM := first(), newCSR()
+		queue()
 		return func(ctx context.Context) ([]byte, error) { return myCA.RenewStored(ctx, subject, csrPEM) }, hex(old)
 	}}
 	importing := operation{func() (func(context.Context) ([]byte, error), string) {
@@ -354,6 +363,42 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 			Expect(myCA.IsRevokedSerial(ctx, undelivered)).To(BeTrue(), "the one nobody received")
 		})
 	})
+
+	DescribeTable("finishes when the client goes away after the signature",
+		func(op operation) {
+			call, before := op.prepare()
+			clientCtx, disconnect := context.WithDeadline(ctx, time.Now().Add(45*time.Second))
+			defer disconnect()
+			want, _ := clientCtx.Deadline()
+			var got time.Time
+			backend.onAppend = func(ctx context.Context) error {
+				disconnect()
+				got, _ = ctx.Deadline()
+				return nil
+			}
+
+			certPEM, err := call(clientCtx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(clientCtx.Err()).To(MatchError(context.Canceled), "the client must have gone during the call")
+			Expect(got).To(BeTemporally("==", want), "the work must keep the deadline it had")
+			Expect(stored()).To(Equal(hex(parse(certPEM))))
+			Expect(listed()).To(ContainElement(stored()))
+
+			pending, err := store.CSRExists(ctx, subject)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pending).To(BeFalse(), "the request that was signed must not stay pending")
+			if before != "" {
+				n, _ := new(big.Int).SetString(before, 16)
+				Expect(myCA.IsRevokedSerial(ctx, n)).To(BeTrue(), "the replaced certificate must be retired")
+			}
+		},
+		Entry("sign", sign),
+		Entry("generate", generate),
+		Entry("renew", renew),
+		Entry("auto-renew", autoRenew),
+		Entry("renew by an operator", renewStored),
+		Entry("import", importing),
+	)
 
 	It("logs an authorisation grant that was recorded and could not be stored", func() {
 		// SECURITY: the inventory then lists an administrator certificate, so

@@ -395,7 +395,9 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 		// signable, yielding a second certificate for a name that already has
 		// one. The old implementation destroyed it as a side effect of
 		// overwriting the CSR slot with its own; do it deliberately instead.
-		switch err := c.Storage.DeleteCSR(ctx, subject); {
+		finishCtx, cancelFinish := finishContext(ctx)
+		defer cancelFinish()
+		switch err := c.Storage.DeleteCSR(finishCtx, subject); {
 		case err == nil:
 			slog.Debug("Removed pending CSR superseded by generation", "subject", subject)
 		case !errors.Is(err, fs.ErrNotExist):

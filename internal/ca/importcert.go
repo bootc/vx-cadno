@@ -210,7 +210,10 @@ func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr str
 		}
 	}
 
-	// The entry before the certificate, for the reasons issueLeafLocked gives.
+	// The entry before the certificate, and both whether or not the client is
+	// still there, for the reasons issueLeafLocked gives.
+	ctx, cancel := finishContext(ctx)
+	defer cancel()
 	if !listed {
 		proj := certProjectionFor(cert, c.StatusFingerprintAlgorithms)
 		inventoryEntry := storage.FormatInventoryLine(serialStr, cert.NotBefore, cert.NotAfter, subject)

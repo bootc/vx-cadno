@@ -71,11 +71,13 @@ func (g *goroutineGroup) Go(f func(ctx context.Context)) {
 //     milliseconds. Under --single-process, an OpenBao signature takes no
 //     context and runs to its own login timeout.
 //   - A store write that deliberately ignores cancellation: the managed
-//     certificate path's detached writes in internal/ca (its rollbacks and the
-//     predecessor's retirement), which use context.WithoutCancel, each capped
-//     at ca.LockTimeout/2, and a background sweep's step in progress, capped
-//     at its own budget, ca.LockTimeout/4. Against a healthy store these take
-//     milliseconds. Only a stalled store makes them the worst case.
+//     certificate path's detached writes in internal/ca. Recording a certificate
+//     just signed, storing it and writing it to the entry's own store are
+//     capped by what is left of the pass's ca.LockTimeout; its rollbacks and
+//     the predecessor's retirement, which use context.WithoutCancel, are each
+//     capped at ca.LockTimeout/2. A background sweep's step in progress is
+//     another, capped at its own budget, ca.LockTimeout/4. Against a healthy store these take milliseconds. Only
+//     a stalled store makes them the worst case.
 //
 // Beyond that the process is bounded from outside: the launcher kills the
 // frontend after its drain budget plus headroom, and a service manager stops a

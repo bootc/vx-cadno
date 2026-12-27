@@ -1302,7 +1302,12 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 			"subject", subject, "error", err)
 	}
 
-	saveErr := m.Save(ctx, certPEM, keyPEM)
+	// Like the writes before it, whether or not the pass has been cancelled: at
+	// shutdown the certificate would otherwise be revoked just after it was
+	// issued. The pass's deadline still bounds it.
+	saveCtx, cancelSave := finishContext(ctx)
+	defer cancelSave()
+	saveErr := m.Save(saveCtx, certPEM, keyPEM)
 	c.recordSaveOutcome(subject, time.Now().UTC(), saveErr != nil)
 	if err := saveErr; err != nil {
 		// Nothing ever saw this key: it was generated in this call, under this
