@@ -251,10 +251,10 @@ applies no timeout at all — `MigrateService` inherits the caller's context,
 which carries no deadline and is not signal-cancellable (Ctrl-C ends the
 process through Go's default signal handling) — so a migration waits
 indefinitely on a contended `bootstrap` lock; interrupt it and stop the server
-rather than waiting. PostgreSQL is the exception: there a call without a
-deadline is held to `sql_request_timeout_sec`, so the migration fails instead.
-Since same-host locking landed that applies to the
+rather than waiting. Since same-host locking landed that applies to the
 filesystem and SQLite backends too, where the wait used to be no wait at all.
+PostgreSQL is the exception: there a call without a deadline is held to
+`sql_request_timeout_sec`, so the migration fails instead.
 
 Third, and specific to the same-host tier: the deadline bounds *waiting* for
 another process, not the acquisition itself. An **uncontended** same-host lock

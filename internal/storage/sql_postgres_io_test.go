@@ -367,5 +367,25 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "%v", err)
 			expectNothingKept()
 		})
+
+		It("reports the caller's deadline as such when the connection notices it first", func() {
+			// The connection's deadline and the context's own timer fire at the
+			// same moment, so the spec above can end either way. This context has
+			// no timer, which leaves only the connection's deadline.
+			ctx := timerlessContext{Context: bg, deadline: time.Now().Add(requestTimeout)}
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})).To(MatchError(context.DeadlineExceeded))
+			expectNothingKept()
+		})
 	})
 })
+
+// timerlessContext reports a deadline but never ends when it passes.
+type timerlessContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c timerlessContext) Deadline() (time.Time, bool) { return c.deadline, true }
