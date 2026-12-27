@@ -414,20 +414,16 @@ var _ = Describe("A revocation racing a renewal", func() {
 
 	// The other half of the disjunction Revoke's godoc rests on: when the
 	// renewal wins the lock instead, the revocation that follows must retire the
-	// serial that renewal just issued, not the one it replaced. That holds
-	// because issueLeafLocked appends the new inventory row before the subject
-	// lock is released, so findSerialForSubject resolves to it.
+	// serial that renewal just issued as well. That holds because issueLeafLocked
+	// appends the new inventory row before the subject lock is released, so the
+	// listing revokeSubject takes under that lock includes it.
 	//
 	// Exercised sequentially, deliberately: with both waiters on one mutex,
 	// which is granted first is not deterministic, so a concurrent form would be
-	// a flaky spec. Be clear about what that costs. What this pins is that a
-	// revocation following a renewal retires the *newest* serial — it would
-	// catch one that retired the replaced serial instead. What it does not
-	// discriminate is the position of Revoke's own serial capture: with no
-	// renewal in flight, findSerialForSubject resolves to the renewed serial
-	// whether it is called inside the subject lock or ahead of it. The in-lock
-	// append that makes the concurrent case work is relied upon here, not
-	// guarded.
+	// a flaky spec. What that does not discriminate is where Revoke takes its
+	// listing: with no renewal in flight it includes the renewed serial whether
+	// it is taken inside the subject lock or ahead of it. The in-lock append that
+	// makes the concurrent case work is relied upon here, not guarded.
 	It("retires the certificate a renewal issued when the revocation follows it", func() {
 		_, err := myCA.AutoRenew(ctx, ownCrt)
 		Expect(err).NotTo(HaveOccurred())

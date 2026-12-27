@@ -21,15 +21,16 @@ between the two.
 It is addressed by the logical key `inventory` and manipulated through
 `StorageService` methods: appends (`AppendInventory`, `AppendInventoryRecord`),
 reads (`ReadInventory`, `InventoryEntries`), lookups (`SerialExists`,
-`SubjectForSerial`, `LatestSerialForSubject`), `PruneInventory`,
-`TouchInventory` and `HasInventory`. Integrity is provided by an HMAC-SHA256 over
+`SubjectForSerial`, `LatestSerialForSubject`, `EntriesForSubject`),
+`PruneInventory`, `TouchInventory` and `HasInventory`. Integrity is provided by an HMAC-SHA256 over
 the **entire blob**, stored under `inventory_hmac` and keyed by `hmac_key`
 (see [storage-backends.md](../storage-backends.md)).
 
 Despite being a blob, the inventory is used in only a few ways:
 
 1. **Append one entry** when a certificate is signed.
-2. **Find the latest serial for a subject** during revocation — a full scan.
+2. **Find a subject's latest serial**, or list all its entries during
+   revocation — a full scan.
 3. **Build a serial → subject index** at startup for OCSP — a full scan, then
    held in memory and updated incrementally on each signing.
 4. **Find the subject holding a given serial** during a by-serial revocation
@@ -118,6 +119,13 @@ type InventoryStore interface {
     // subject, wrapping fs.ErrNotExist when the subject has no entry.
     LatestSerialForSubject(ctx context.Context, subject string) (string, error)
 
+    // EntriesForSubject returns every entry for subject in issuance order, and
+    // none, without an error, when it has no entry. Like LatestSerialForSubject
+    // it is unverified. Only the SQL backends index it: the etcd and redis
+    // by-subject index holds the newest serial alone, so there it reads the
+    // whole inventory, as SubjectForSerial does.
+    EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error)
+
     // PruneEntries removes every entry for which keep returns false and
     // rewrites the integrity head over the survivors; advanceHead advances
     // the chain by one entry (nil disables integrity). Entries and head must
@@ -135,6 +143,12 @@ type InventoryStore interface {
   `AppendEntry`; blob: today's `AppendLine` + whole-blob HMAC recompute.
 - **`LatestSerialForSubject`** (new) → structured: backend query; blob: scan the
   bytes from `ReadInventory` (the logic moved out of `ca.findSerialForSubject`).
+- **`EntriesForSubject`** → structured: backend query on SQL, a full read
+  elsewhere; blob: scan the bytes from `ReadInventory`. The filesystem backend
+  scans the file for both, and etcd and Redis pay the full read once for each
+  revocation or clean by name, outside the `crl` lock. It is repeated under that
+  lock only when the listing would have an expired serial revoked, since the
+  expiry cleanup may have pruned that entry in between.
 - **`computeInventoryHMAC`** → structured: fold the chain over `Entries`; blob:
   HMAC over the blob bytes (unchanged).
 - **`InventoryEntries`, `VerifyInventoryHMAC` and `InventoryIntegrityReport`**

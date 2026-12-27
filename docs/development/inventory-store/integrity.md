@@ -106,8 +106,9 @@ read, a mismatch included. A refused start aborts before the metrics listener bi
 
 Several read paths do not verify at all. `SerialExists` reads through
 `inventoryEntriesLocked`, which checks nothing on any backend.
-`SubjectForSerial` and `LatestSerialForSubject` verify on the blob path but not
-on `InventoryStore` backends — deliberately, because re-verifying would cost a
+`SubjectForSerial`, `LatestSerialForSubject` and `EntriesForSubject`, which
+chooses what a revocation by name revokes, verify on the blob path but not on
+`InventoryStore` backends — deliberately, because re-verifying would cost a
 second full fetch of every row, as `SubjectForSerial`'s comment sets out at
 length. `CertStatuses`, which answers the certificate-status listing, reads the
 index without checking it. And the append path does not verify before it writes;

@@ -351,8 +351,15 @@ var _ = Describe("API answers when storage fails", func() {
 			// Nor when it can, but cannot revoke (#843).
 			Entry("because the CRL cannot be read", func() map[string]error { return backend.get }, storage.KeyCRL),
 			Entry("because the CRL cannot be written", func() map[string]error { return backend.put }, storage.KeyCRL),
-			Entry("because the inventory cannot be read", func() map[string]error { return backend.get }, storage.KeyInventory),
 		)
+
+		It("answers 503 when the inventory cannot be read, having revoked the certificate but not deleted it", func() {
+			backend.get[storage.KeyInventory] = errStorageDown
+			expectUnserviced(do("DELETE", "/certificate_status/"+held, nil))
+			Expect(state(held)).To(Equal("revoked"))
+			delete(backend.get, storage.KeyInventory)
+			Expect(do("DELETE", "/certificate_status/"+held, nil).Code).To(Equal(http.StatusNoContent))
+		})
 
 		It("answers 404 for a subject that holds nothing", func() {
 			rr := do("DELETE", "/certificate_status/"+ghost, nil)
@@ -372,9 +379,20 @@ var _ = Describe("API answers when storage fails", func() {
 				Expect(state(held)).To(Equal("signed"))
 				Expect(putStatus(held, "revoked").Code).To(Equal(http.StatusNoContent), "so the retry does the work")
 			},
-			Entry("reading the inventory", func() map[string]error { return backend.get }, storage.KeyInventory),
 			Entry("reading the CRL", func() map[string]error { return backend.get }, storage.KeyCRL),
 			Entry("writing the CRL", func() map[string]error { return backend.put }, storage.KeyCRL),
+		)
+
+		DescribeTable("answers 503, having revoked what it could find",
+			func(key string) {
+				backend.get[key] = errStorageDown
+				expectUnserviced(putStatus(held, "revoked"))
+				delete(backend.get, key)
+				Expect(state(held)).To(Equal("revoked"))
+				Expect(putStatus(held, "revoked").Code).To(Equal(http.StatusNoContent), "so the retry succeeds")
+			},
+			Entry("when it cannot read the inventory", storage.KeyInventory),
+			Entry("when it cannot read the stored certificate", storage.CertKey(held)),
 		)
 	})
 

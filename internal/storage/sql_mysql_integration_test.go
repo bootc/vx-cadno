@@ -278,6 +278,8 @@ var _ = Describe("MySQL EndToEndViaStorageService", func() {
 		serial, err := svc.LatestSerialForSubject(ctx, "node2")
 		Expect(err).NotTo(HaveOccurred(), "LatestSerialForSubject(node2)")
 		Expect(serial).To(Equal("0002"))
+		Expect(svc.AppendInventory(ctx, sampleInventoryLines[2])).To(Succeed())
+		expectEntriesForSubject(ctx, svc)
 		Expect(svc.SaveCSR(ctx, "node1", []byte("csr-pem"))).To(Succeed())
 		csrs, _ := svc.ListCSRs(ctx)
 		Expect(len(csrs)).To(Equal(1), "ListCSRs = %v, want [node1]", csrs)

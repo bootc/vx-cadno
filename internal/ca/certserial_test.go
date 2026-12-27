@@ -242,8 +242,8 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 	// The inventory entries for the subject, oldest first. A clean deletes the
 	// stored certificate, so it has to revoke it whichever of these it finds.
 	Describe("when it is cleaned", func() {
-		const newest = "DEF456"
-		newestSerial := big.NewInt(0xDEF456)
+		const other = "DEF456"
+		otherSerial := big.NewInt(0xDEF456)
 		var notAfter time.Time
 
 		list := func(serials ...string) {
@@ -281,8 +281,8 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 
 				Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
 				Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeTrue(), "the stored certificate")
-				Expect(myCA.IsRevokedSerial(ctx, newestSerial)).To(
-					Equal(len(serials) > 0 && serials[len(serials)-1] == newest), "the other, if it is the newest on record")
+				Expect(myCA.IsRevokedSerial(ctx, otherSerial)).To(
+					Equal(slices.Contains(serials, other)), "the other, if it is on record")
 				Expect(store.HasCert(ctx, subject)).To(BeFalse())
 				// The date is what lets the CRL drop the serial once it expires.
 				want := HaveLen(len(serials))
@@ -291,26 +291,53 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 				}
 				Expect(listed()).To(And(want, HaveKeyWithValue("ABC123", notAfter.Format(storage.InventoryTimeFormat))))
 			},
-			Entry("when the inventory lists it as the newest", newest, "ABC123"),
-			Entry("when the inventory lists it, but not as the newest", "ABC123", newest),
-			Entry("when the inventory lists only another", newest),
+			Entry("when the inventory lists it as the newest", other, "ABC123"),
+			Entry("when the inventory lists it, but not as the newest", "ABC123", other),
+			Entry("when the inventory lists only another", other),
 			Entry("when the inventory lists nothing"),
 		)
 
 		It("is kept when the CA certificate did not sign it, and its serial is left alone", func() {
 			foreign := foreignCert()
 			Expect(store.SaveCert(ctx, subject, foreign)).To(Succeed())
-			list(newest)
+			list(other)
 
 			outcome, err := myCA.Clean(ctx, subject)
 			Expect(err).To(MatchError(And(
 				ContainSubstring("serial ABC123 could not be verified as signed by the CA certificate"),
 				HaveSuffix("if restarting vx-cadno does not clear this, remove it from storage by hand"))))
-			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}), "the newest one on record")
+			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}), "the one on record")
 			Expect(store.GetCert(ctx, subject)).To(Equal(foreign))
 			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeFalse())
 			Expect(listed()).To(HaveLen(1))
 			Expect(myCA.CleanFailures()).To(HaveKeyWithValue(ca.CleanStepRevoke, uint64(1)))
+		})
+	})
+
+	Describe("when its subject is revoked by name and the inventory lists only another", func() {
+		newestSerial := big.NewInt(0xDEF456)
+
+		BeforeEach(func() {
+			_, err := store.PruneInventory(ctx, func(storage.InventoryEntry) bool { return false })
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.AppendInventory(ctx, storage.FormatInventoryLine("DEF456",
+				time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour), subject))).To(Succeed())
+		})
+
+		It("is revoked and recorded too", func() {
+			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.IsRevokedSerial(ctx, newestSerial)).To(BeTrue())
+			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeTrue())
+			Expect(store.SubjectForSerial(ctx, "ABC123")).To(Equal(subject))
+		})
+
+		It("is passed over when the CA certificate did not sign it", func() {
+			Expect(store.SaveCert(ctx, subject, foreignCert())).To(Succeed())
+
+			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.IsRevokedSerial(ctx, newestSerial)).To(BeTrue())
+			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeFalse())
+			Expect(store.InventoryEntries(ctx)).To(HaveLen(1))
 		})
 	})
 

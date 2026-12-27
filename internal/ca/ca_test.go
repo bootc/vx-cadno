@@ -624,7 +624,7 @@ var _ = Describe("CA Revocation", func() {
 		// Pin the level in both directions. The capture filter already catches
 		// a demotion, since the record would not be emitted at all -- but a
 		// promotion to Warn would pass silently while falsifying docs/api.md's
-		// "at info level" and the reason revokeLocked gives for choosing Info:
+		// "at info level" and the reason subjectRevocation.log gives for choosing Info:
 		// a second WARN for every mistyped certname, beside the one each caller
 		// already emits.
 		Expect(line).To(ContainSubstring("level=INFO"),
@@ -639,8 +639,8 @@ var _ = Describe("CA Revocation", func() {
 		// still in storage.
 		//
 		// "By itself" is load-bearing: a 404 CAN carry a count, because the
-		// superseded-predecessor retirement runs before this lookup and counts
-		// its own failures. This fixture has no predecessors, so what is pinned
+		// superseded predecessors are revoked whatever this lookup answers, and
+		// a failure there is counted. This fixture has no predecessors, so what is pinned
 		// here is that the not-found arm adds nothing of its own.
 		Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 0),
 			"the not-found arm must not raise the CRL-failure alert by itself")
@@ -732,7 +732,7 @@ var _ = Describe("CA Revocation", func() {
 		// read, and unlike the cross-node rejection that failure IS counted, so
 		// a merely queued revocation can raise the mixin's alert. The whole
 		// claim turns on a spent deadline not being fs.ErrNotExist, which is
-		// the one branch of revokeLocked's split nothing else exercises -- the
+		// the one branch of revokeSubject's split nothing else exercises -- the
 		// no-inventory-entry spec in this Describe pins the uncounted side and
 		// the corrupt-CRL spec pins the counted one, and the unreadable-CRL
 		// twin between them fails after that split rather than at it. An
@@ -760,7 +760,7 @@ var _ = Describe("CA Revocation", func() {
 		// The mirror of the spec above, and the other half of a split that
 		// docs/metrics.md, docs/api.md and the mixin's alert text all now turn
 		// on: a spent deadline is counted where the lock is process-local and
-		// the failure lands inside revokeLocked, but not where the backend has
+		// the failure lands inside revokeSubject, but not where the backend has
 		// a cross-node acquisition to reject it, because that fails ahead of
 		// any CRL work. Only the counted half was reachable from this suite --
 		// the filesystem backend implements no Locker -- so the uncounted half
@@ -812,7 +812,7 @@ var _ = Describe("CA Revocation", func() {
 		// and SQLite together, and they reach it differently: the filesystem
 		// backend implements no Locker at all (the sibling spec above), whereas
 		// SQLite answers ErrDistributedLockingUnsupported. Both then enter
-		// revokeLocked carrying the spent deadline and fail at the first storage
+		// revokeSubject carrying the spent deadline and fail at the first storage
 		// read, which is counted.
 		//
 		// refusingLocker embeds the storage.Backend *interface*, which promotes
@@ -1973,22 +1973,15 @@ var _ = Describe("Concurrent SaveRequest", func() {
 // looks like from storage.
 type cleanFailBackend struct {
 	storage.Backend
-	// failPut fails once putsLeft more writes of it have worked.
 	failPut    string
-	putsLeft   int
 	failDelete string
 	failAppend string
-	// failGet fails once getsLeft more reads of it have worked.
-	failGet  string
-	getsLeft int
+	failGet    string
 }
 
 func (b *cleanFailBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.failGet != "" && key == b.failGet {
-		if b.getsLeft == 0 {
-			return nil, errors.New("simulated backend failure reading " + key)
-		}
-		b.getsLeft--
+		return nil, errors.New("simulated backend failure reading " + key)
 	}
 	return b.Backend.Get(ctx, key)
 }
@@ -2002,10 +1995,7 @@ func (b *cleanFailBackend) AppendLine(ctx context.Context, key string, data []by
 
 func (b *cleanFailBackend) Put(ctx context.Context, key string, data []byte, kind storage.BlobKind) error {
 	if b.failPut != "" && key == b.failPut {
-		if b.putsLeft == 0 {
-			return errors.New("simulated backend failure writing " + key)
-		}
-		b.putsLeft--
+		return errors.New("simulated backend failure writing " + key)
 	}
 	return b.Backend.Put(ctx, key, data, kind)
 }

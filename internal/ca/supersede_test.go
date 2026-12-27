@@ -18,12 +18,14 @@
 package ca_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -570,12 +572,11 @@ var _ = Describe("Delayed supersession", func() {
 		})
 	})
 
-	// Containment. `revoke --certname` retires the subject's latest serial and
-	// no other, so during an overlap window it would retire the replacement and
-	// leave the certificate that replacement displaced valid — on the re-key
-	// path with a private key of its own. An operator responding to a
-	// compromised node would be told it was revoked while a second working
-	// credential for it stayed in circulation.
+	// Containment. During an overlap window the certificate a renewal replaced is
+	// still valid, on the re-key path with a private key of its own, so revoking
+	// the subject has to retire it along with the replacement. An operator
+	// responding to a compromised node would otherwise be told it was revoked
+	// while a second working credential for it stayed in circulation.
 	Describe("revoking a subject that has a predecessor inside its window", func() {
 		BeforeEach(func() {
 			myCA.SupersedeAfter = time.Hour
@@ -626,6 +627,10 @@ var _ = Describe("Delayed supersession", func() {
 			failing := ca.New(failStore, ca.AutosignConfig{Mode: "off"}, "puppet.test")
 			Expect(failing.Init(ctx)).To(Succeed())
 			before := failing.SupersedeFailures()
+			var logs bytes.Buffer
+			orig := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			DeferCleanup(slog.SetDefault, orig)
 
 			// Partial containment beats none: turning the read failure into a
 			// returned error would make `revoke --certname` fail outright during
@@ -634,14 +639,32 @@ var _ = Describe("Delayed supersession", func() {
 				"an unreadable pending list must not stop the subject being revoked")
 			Expect(revoked(original.SerialNumber)).To(BeTrue())
 			Expect(failing.SupersedeFailures()).To(Equal(before + 1))
+			// VxCadnoSupersedeFailing's description tells operators to search for this.
+			Expect(logs.String()).To(MatchRegexp(
+				`msg="Revoke: could not read pending supersessions.* subject=node-ac error=`))
 		})
 
-		// revokeLocked calls retireSupersededForSubjectLocked *before* looking up
-		// the subject's own serial, and its comment gives this as the reason: a
-		// subject whose inventory lookup fails must still lose its superseded
-		// credentials rather than none of them. Nothing exercised that ordering,
-		// so moving the call after the lookup would have moved no assertion —
-		// on a containment path.
+		It("revokes the rest when an entry's serial is malformed, and keeps that entry", func() {
+			original, predecessor := issue("node-malformed"), issue("node-malformed-pred")
+			before := myCA.SupersedeFailures()
+			due := time.Now().Add(time.Hour)
+			writePending([]pendingEntry{
+				{Serial: "NOTHEX", Subject: "node-malformed", RevokeAt: due},
+				{Serial: hexSerial(predecessor.SerialNumber), Subject: "node-malformed", RevokeAt: due},
+			})
+
+			Expect(myCA.Revoke(ctx, "node-malformed")).To(BeTrue())
+			Expect(revoked(original.SerialNumber)).To(BeTrue())
+			Expect(revoked(predecessor.SerialNumber)).To(BeTrue())
+			Expect(myCA.SupersedeFailures()).To(Equal(before + 1))
+			Expect(pending()).To(HaveLen(1))
+			Expect(pending()[0].Serial).To(Equal("NOTHEX"), "the sweep discards it, and says so")
+		})
+
+		// revokeSubject reads the pending list as well as the inventory, which
+		// names the same certificates in ordinary use. This is why: a subject
+		// whose inventory lookup fails must still lose its superseded
+		// credentials rather than none of them.
 		It("retires the predecessor even when the subject's own lookup fails", func() {
 			myCA.SupersedeAfter = time.Hour
 			original := issue("node-af")
@@ -650,8 +673,8 @@ var _ = Describe("Delayed supersession", func() {
 			Expect(pending()).To(HaveLen(1), "precondition: a predecessor is inside its window")
 
 			// Only the inventory read fails, so the pending list is readable and
-			// the CRL is writable; what breaks is the lookup of the subject's
-			// current serial, which is the step the ordering protects against.
+			// the CRL is writable; what breaks is the listing of the subject's
+			// certificates.
 			// Armed *after* Init: Init verifies the inventory HMAC, which reads
 			// the inventory, so a backend already failing that read cannot get
 			// a CA constructed at all.
@@ -666,8 +689,8 @@ var _ = Describe("Delayed supersession", func() {
 			Expect(retired).To(BeTrue(), "it still says that it revoked the predecessor")
 
 			Expect(revoked(original.SerialNumber)).To(BeTrue(),
-				"the superseded predecessor must be retired even though the revocation that "+
-					"followed it could not complete; partial containment beats none")
+				"the superseded predecessor must be retired even though the subject's other "+
+					"certificates could not be found; partial containment beats none")
 			Expect(pending()).To(BeEmpty(),
 				"and it must leave the list, having actually been revoked")
 		})
@@ -678,16 +701,14 @@ var _ = Describe("Delayed supersession", func() {
 			// vx_cadno_crl_update_failures_total, in either direction. The 409
 			// half is the lock refusal, documented above. This is the other
 			// half, and it is the one a reader would doubt: a 404 that DID move
-			// the counter, because the superseded-predecessor retirement runs
-			// before the lookup that produces the sentinel.
+			// the counter, because the superseded predecessors are revoked
+			// whatever the lookup that produces the sentinel answers.
 			//
 			// Nothing pinned it. The ordering spec above reaches this branch
 			// through a backend whose inventory Get fails with a generic error,
 			// which is counted and answers 409 -- not the sentinel arm. The
 			// sentinel specs in ca_test.go have no predecessors and say so.
-			// Between them the combination went untested, so reordering the
-			// retirement after the lookup would leave this documented sentence
-			// false with nothing red.
+			// Between them the combination went untested.
 			myCA.SupersedeAfter = time.Hour
 			original := issue("node-counted-404")
 			_, err := myCA.AutoRenew(ctx, original)

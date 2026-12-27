@@ -232,6 +232,30 @@ Removing or replacing openvox-ca deletes some symlinks, OpenVox Server's at
 `ssl/ca` among them. Check for them before you upgrade. See
 [Packages: symlinks under /etc/puppetlabs](upgrading/packages.md#packages-symlinks-under-etcpuppetlabs).
 
+### Revoking by name covers every certificate the name holds
+
+`vx-cadno-ctl revoke --certname`, `vx-cadno-ctl clean` and the matching API
+routes used to revoke the newest certificate issued for the name and any still in
+an overlap window. They could report success and leave an older one valid,
+possibly the one in use
+([#908](https://github.com/voxpupuli/vx-cadno/issues/908)). They now revoke [every
+unexpired certificate the name
+holds](api.md#what-a-revocation-by-subject-covers), as OpenVox Server does.
+
+- **Names you revoked or cleaned before upgrading can still have a valid
+  certificate.** This is most likely with `revoke_on_auto_renew: false` or
+  `allow_duplicate_certs: true`, or if `openvox_ca_supersede_failures_total` was
+  ever above zero. After upgrading, run `vx-cadno-ctl revoke --certname <name>`
+  again for each name that should have no access and has not been issued a new
+  certificate since. It is safe to repeat, and it works after a clean, because
+  a clean leaves the inventory entries in place.
+- **Do not use `--certname` to retire one certificate of several.** If a name
+  has a certificate in use and an old one to retire, use `vx-cadno-ctl revoke
+  --serial <hex>`.
+- **Revoking a name now fails if its stored certificate cannot be read.** The
+  certificates in the inventory are revoked, but the stored one could be another,
+  still valid. Repeat the command once storage is healthy.
+
 ### Commands
 
 - The binaries are renamed: `openvox-ca` is now `vx-cadno`, and
@@ -397,6 +421,11 @@ certificate one client newly revoked, not its requests
 more than 5 nodes logs it, and cleaning 3 nodes with `puppetserver ca clean` no
 longer does. Its `operation` attribute is now always `revoke`, so stop matching
 on `clean` or `bulk-clean`.
+
+A revocation by name and a clean now log `Certificate revoked` at `INFO` for each
+serial they add to the CRL
+([#908](https://github.com/voxpupuli/vx-cadno/issues/908)). It replaces `Revoked
+superseded certificate alongside its subject`.
 
 A storage failure is no longer reported as something else
 ([#830](https://github.com/voxpupuli/vx-cadno/issues/830)). Update any

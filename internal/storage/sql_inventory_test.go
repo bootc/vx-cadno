@@ -78,6 +78,28 @@ var _ = Describe("SQLiteInventoryLatestSerialForSubject", func() {
 	})
 })
 
+var _ = Describe("SQLiteInventoryEntriesForSubject", func() {
+	It("returns every entry of the subject, oldest first, and no other subject's", func() {
+		ctx := context.Background()
+		svc, _ := newInventoryService()
+		expectEntriesForSubject(ctx, svc)
+	})
+})
+
+// expectEntriesForSubject is the contract of EntriesForSubject over
+// sampleInventoryLines, the same on every backend.
+func expectEntriesForSubject(ctx context.Context, svc *StorageService) {
+	GinkgoHelper()
+	Expect(svc.EntriesForSubject(ctx, "node1")).To(Equal([]InventoryEntry{
+		{Serial: "0001", NotBefore: "2024-01-01T00:00:00UTC", NotAfter: "2029-01-01T00:00:00UTC", Subject: "node1"},
+		{Serial: "0003", NotBefore: "2024-01-03T00:00:00UTC", NotAfter: "2029-01-03T00:00:00UTC", Subject: "node1"},
+	}))
+	for _, absent := range []string{"node", "node11", "NODE1", ""} {
+		_, err := svc.EntriesForSubject(ctx, absent)
+		Expect(err).To(MatchError(fs.ErrNotExist), "%q", absent)
+	}
+}
+
 var _ = Describe("SQLiteInventorySubjectForSerial", func() {
 	// The InventoryStore arm of SubjectForSerial, which the blob-backed specs in
 	// subjectforserial_test.go never reach — and which every by-serial revoke on

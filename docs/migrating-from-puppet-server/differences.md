@@ -300,7 +300,7 @@ the expiry job, and can be revoked by name.
 
 `pp_cli_auth` grants the entire admin tier, including signing, renewing,
 revoking, cleaning, importing and re-signing the CRL (see [authorization
-tiers](../api.md#authorization-tiers)). Withdrawing it takes three steps rather
+tiers](../api.md#authorization-tiers)). Withdrawing it takes two steps rather
 than one. Before you use `--pp-cli-auth`, read its other requirements and
 caveats under [`generate`](../operator-cli.md#administrator-credentials).
 

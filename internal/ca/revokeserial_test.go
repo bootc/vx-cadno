@@ -79,8 +79,8 @@ var _ = Describe("CA RevokeSerial", func() {
 
 	// orphan reproduces the state the issue describes: a certificate was issued,
 	// a replacement was minted for the same subject, and the record that would
-	// have retired the first one never landed. The inventory still names both;
-	// only the replacement is stored, so Revoke(subject) now resolves to it.
+	// have retired the first one never landed. The inventory still names both, so
+	// Revoke(subject) would revoke the replacement too.
 	// Returns (superseded, live).
 	orphan := func(subject string) (string, string) {
 		superseded := issue(subject)
@@ -113,14 +113,8 @@ var _ = Describe("CA RevokeSerial", func() {
 	}
 
 	Describe("the state it exists for", func() {
-		It("revokes a superseded serial that revoking by subject cannot reach", func() {
-			superseded, live := orphan("orphan-node")
-
-			// The premise: by name, the CA would retire the live credential and
-			// leave the superseded one valid — strictly worse than doing nothing.
-			byName, err := store.LatestSerialForSubject(ctx, "orphan-node")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.ToUpper(byName)).To(Equal(live))
+		It("revokes a superseded serial and leaves its replacement alone", func() {
+			superseded, _ := orphan("orphan-node")
 
 			Expect(myCA.RevokeSerial(ctx, superseded, false)).Error().To(Succeed())
 

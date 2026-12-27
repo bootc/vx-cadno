@@ -318,6 +318,17 @@ func (b *EtcdBackend) LatestSerialForSubject(ctx context.Context, subject string
 	return string(resp.Kvs[0].Value), nil
 }
 
+// EntriesForSubject returns every entry for subject in issuance order. The
+// by-subject index holds only the newest serial, so this reads the whole
+// inventory.
+func (b *EtcdBackend) EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error) {
+	entries, err := b.Entries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return entriesForSubject(entries, subject), nil
+}
+
 // PruneEntries removes the entries for which keep returns false and rewrites
 // the integrity head over the survivors. A prune larger than one transaction's
 // op budget is split into batches; every intermediate transaction writes a

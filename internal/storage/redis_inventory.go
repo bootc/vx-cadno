@@ -508,6 +508,17 @@ func (b *RedisBackend) LatestSerialForSubject(ctx context.Context, subject strin
 	return serial, nil
 }
 
+// EntriesForSubject returns every entry for subject in issuance order. The
+// by-subject index holds only the newest serial, so this reads the whole
+// inventory.
+func (b *RedisBackend) EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error) {
+	entries, err := b.Entries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return entriesForSubject(entries, subject), nil
+}
+
 // --- Append ---
 
 // AppendEntry inserts rec and advances the integrity head atomically. The

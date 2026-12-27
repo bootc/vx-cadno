@@ -322,7 +322,7 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 >   on the host is refused at acquisition instead and never reaches the read, so
 >   it does not move this counter; see the uncounted list below.
 >
-> The revoke path is the shared revoke-by-serial code, so it also covers
+> It covers every revocation: by name, by serial, by
 > `DELETE /certificate_status` (`puppet cert clean`) and the best-effort
 > revocation of a superseded certificate on renewal. On a busy fleet the latter
 > is the likeliest source of a rising count. It is counted on
@@ -332,15 +332,10 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 > `AutoRenew:` / `RenewStored:` / `ReconcileManaged: failed to retire replaced
 > certificate`.
 >
-> All four warnings name the serial. Revoking by subject cannot reach the
-> certificate they left valid: the replacement is what makes it a renewal, so
-> `revoke --certname` would retire that instead. This is specific to a failure on
-> the *immediate* path, where nothing recorded the predecessor and so only its
-> serial addresses it. Where
-> [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession)
-> grants a window, which is the default, a predecessor is on the pending list
-> and revoking the subject does retire it. Retire an unrecorded one with
-> `vx-cadno-ctl revoke --serial <hex>`; see [revocation by
+> All four warnings name the serial. Retire that certificate with `vx-cadno-ctl
+> revoke --serial <hex>`. Do not revoke its subject: the replacement is what
+> makes it a renewal, and `revoke --certname` would revoke that too. See
+> [revocation by
 > serial](api.md#revocation-by-serial). A clean that could not revoke logs
 > `Clean failed` instead and keeps the certificate, so cleaning the subject again
 > retires it.
@@ -411,6 +406,8 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 >     failed *inventory* read there is a `503`. An unreadable stored
 >     *certificate* on that route is a `409` and is likewise uncounted; see its
 >     [response table](api.md#revocation-by-serial).
+> - A revocation by name or a clean that could not read the *stored
+>   certificate*, which answers `503`.
 > - A malformed serial met by the cleanup job.
 >
 > A CRL the *exporter* cannot read is a different matter. It is invisible here,
@@ -665,17 +662,17 @@ it asked for:
 
 | What was done | `revoke` | `clean` |
 | --- | --- | --- |
-| Revoke a certificate, by subject or by serial | 1 | 0 |
+| Revoke a node, however many certificates it holds, or one certificate by serial | 1 | 0 |
 | Clean a node whose certificate is not revoked yet | 1 | 1 |
 | Clean a node whose certificate is already revoked | 0 | 1 |
 | Clean or reject a pending request | 0 | 1 |
-| Revoke a certificate that is already revoked | 0 | 0 |
+| Revoke a node or a serial with nothing left to revoke | 0 | 0 |
 
 A bulk clean counts each node this way, so cleaning 13 nodes that each have a
 signed certificate counts 13 of each with `puppetserver ca clean`, `vx-cadno-ctl
 clean` or `PUT /clean`. A node counts one `revoke` per request even if the
-request revoked two of its certificates, such as one a renewal had replaced. A
-clean that revokes the certificate and then fails to delete it counts its
+request revoked several of its certificates, such as one a renewal had replaced.
+A clean that revokes the certificate and then fails to delete it counts its
 `revoke` at once, and its `clean` when a retry deletes it. Renewals are not
 counted, although they can revoke the certificate they replace.
 
@@ -791,10 +788,9 @@ sweep is not completing. Check the failure counter.
 > valid for its full remaining life.
 >
 > Retire those by serial with `vx-cadno-ctl revoke --serial <hex>`; see
-> [revocation by serial](api.md#revocation-by-serial). Revoking by subject does
-> reach a predecessor vx-cadno still has *recorded*, which is what makes
-> `revoke --certname` containment during a window. It does not reach one whose
-> record was lost, which is exactly what a rising count here means.
+> [revocation by serial](api.md#revocation-by-serial). Revoking the subject
+> retires them as well, but takes the replacement in use with them, so keep that
+> for locking a node out.
 >
 > A sweep that cannot read the list at all counts once per pass and omits
 > `vx_cadno_supersede_pending` rather than reporting zero, so the two signals
@@ -996,9 +992,9 @@ with an inventory row like any other. What stops being exported is the
 a certificate an operator deliberately replaced is noise; it is supposed to
 expire.
 
-What displacement does leave is not a metrics problem. The displaced
-certificate stays valid and is no longer what `revoke --certname` resolves to,
-so retiring it early needs its serial. It keeps its own inventory row, so look
+What displacement does leave is not a metrics problem. The displaced certificate
+stays valid, and `revoke --certname` would revoke its replacement too, so
+retiring it alone needs its serial. It keeps its own inventory row, so look
 there for another serial under the same subject, and retire it with
 `vx-cadno-ctl revoke --serial`. If vx-cadno could read the certificate it was
 replacing, it also logged the serial at the time, as `displaced_serial`.

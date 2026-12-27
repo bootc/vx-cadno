@@ -710,12 +710,11 @@ var _ = Describe("vx-cadno generate", func() {
 
 			Expect(stderr).To(ContainSubstring("administrator credential"))
 			// The withdrawal procedure is the part an operator cannot infer,
-			// and all three steps matter: revoking alone does not take effect
-			// on a running server, and a superseded serial may not be
-			// revocable at all.
+			// and both steps matter: revoking alone does not take effect on a
+			// running server.
 			Expect(stderr).To(ContainSubstring("vx-cadno-ctl revoke --certname admin"))
 			Expect(stderr).To(ContainSubstring("wait for every replica to reload the CRL"))
-			Expect(stderr).To(ContainSubstring("other live serials"))
+			Expect(stderr).To(ContainSubstring("revokes every unexpired certificate issued for the name"))
 
 			// Every configuration key this procedure names must be one the
 			// operator can look up. docs/operator-cli.md transcribes these
@@ -724,7 +723,6 @@ var _ = Describe("vx-cadno generate", func() {
 			// exist, in the withdrawal instructions for the most privileged
 			// credential the CA issues.
 			Expect(stderr).To(ContainSubstring("crl_sync_interval_sec"))
-			Expect(stderr).To(ContainSubstring("revoke_on_auto_renew"))
 		})
 
 		It("refuses when the CA is configured to ignore pp_cli_auth", func() {
@@ -986,6 +984,9 @@ func (atomicCapBackend) EntriesWithHead(context.Context) ([]storage.InventoryEnt
 }
 func (atomicCapBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
+}
+func (atomicCapBackend) EntriesForSubject(context.Context, string) ([]storage.InventoryEntry, error) {
+	return nil, nil
 }
 func (atomicCapBackend) PruneEntries(context.Context, func(storage.InventoryEntry) bool,
 	func([]byte, storage.InventoryEntry) []byte,

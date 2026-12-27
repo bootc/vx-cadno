@@ -665,6 +665,39 @@ func (s *StorageService) LatestSerialForSubject(ctx context.Context, subject str
 	return latestSerialFromBlob(data, subject)
 }
 
+// EntriesForSubject returns every inventory entry for subject, current or
+// historical, in issuance order: the last is the one LatestSerialForSubject
+// names. Wraps fs.ErrNotExist when the subject has no entry.
+//
+// Integrity is as LatestSerialForSubject's: the blob form is verified first, so
+// an altered inventory surfaces ErrInventoryTampered, and an InventoryStore's
+// rows are not. SubjectForSerial's comment says why.
+func (s *StorageService) EntriesForSubject(ctx context.Context, subject string) ([]InventoryEntry, error) {
+	var entries []InventoryEntry
+	if store, ok := asInventoryStore(s.backend); ok {
+		s.inventoryMu.RLock()
+		defer s.inventoryMu.RUnlock()
+		var err error
+		if entries, err = store.EntriesForSubject(ctx, subject); err != nil {
+			return nil, err
+		}
+	} else {
+		data, err := s.ReadInventory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		all, unparseable := parseInventoryBlobCounting(data)
+		if unparseable > 0 {
+			slog.Warn("Inventory contains unparseable lines", "count", unparseable)
+		}
+		entries = entriesForSubject(all, subject)
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("subject %s not found in inventory: %w", subject, fs.ErrNotExist)
+	}
+	return entries, nil
+}
+
 func (s *StorageService) ReadInventory(ctx context.Context) ([]byte, error) {
 	s.inventoryMu.RLock()
 	defer s.inventoryMu.RUnlock()

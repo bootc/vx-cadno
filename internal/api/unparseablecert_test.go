@@ -135,8 +135,15 @@ var _ = Describe("The status of a certificate crypto/x509 cannot parse", func() 
 
 			It("stays signed when only a newer inventory entry is revoked", func() {
 				appendInventory("DEF456")
-				revoke()
+				Expect(serve("PUT", "/certificate_status_by_serial/DEF456",
+					`{"desired_state":"revoked","force":true}`).Code).To(Equal(http.StatusNoContent))
 				expectState("signed", "revoked")
+			})
+
+			It("is revoked by name although the newest inventory entry is another", func() {
+				appendInventory("DEF456")
+				revoke()
+				expectState("revoked", "signed")
 			})
 
 			It("lists a file that is not a certificate as signed, with no serial", func() {

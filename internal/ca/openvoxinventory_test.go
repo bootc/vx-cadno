@@ -156,15 +156,18 @@ var _ = Describe("A filesystem inventory written by OpenVox Server", func() {
 		Expect(myCA.IsRevokedSerial(ctx, leaf.SerialNumber)).To(BeTrue())
 	})
 
-	It("revokes by name the newest certificate OpenVox Server issued under a renewed name", func() {
-		// OpenVox Server renewed web.example.com from 0x0003 to 0x0004; the
-		// newest line is the one revocation by name resolves.
-		issuedByOVS(3, "web.example.com", lastYear, nextYear, false)
-		current := issuedByOVS(4, "web.example.com", lastYear.AddDate(0, 1, 0), nextYear, true)
+	It("revokes by name every unexpired certificate OpenVox Server issued under a renewed name", func() {
+		// As revoke-existing-certs! does. The expired one is off every
+		// verifier's list already.
+		expired := issuedByOVS(3, "web.example.com", lastYear.AddDate(-1, 0, 0), lastYear, false)
+		replaced := issuedByOVS(4, "web.example.com", lastYear, nextYear, false)
+		current := issuedByOVS(5, "web.example.com", lastYear.AddDate(0, 1, 0), nextYear, true)
 		Expect(myCA.Init(ctx)).To(Succeed())
 
 		Expect(myCA.Revoke(ctx, "web.example.com")).Error().To(Succeed())
 		Expect(myCA.IsRevokedSerial(ctx, current.SerialNumber)).To(BeTrue())
+		Expect(myCA.IsRevokedSerial(ctx, replaced.SerialNumber)).To(BeTrue())
+		Expect(myCA.IsRevokedSerial(ctx, expired.SerialNumber)).To(BeFalse())
 	})
 
 	It("revokes by serial a superseded certificate OpenVox Server issued", func() {

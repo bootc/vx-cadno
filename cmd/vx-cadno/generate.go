@@ -583,19 +583,14 @@ WARNING: --pp-cli-auth mints a full vx-cadno administrator credential.
   certificates, and re-sign the CRL -- on vx-cadno, without being listed
   in the admin allow list.
 
-  Withdrawing it is not one step:
+  Withdrawing it takes two steps:
     1. vx-cadno-ctl revoke --certname %s
+       revokes every unexpired certificate issued for the name.
     2. wait for every replica to reload the CRL, which each does within
        crl_sync_interval_sec (60 seconds by default). A replica whose
        vx_cadno_crl_sync_failures_total keeps rising keeps the CRL it already
        holds: restart it. Even then a pre-signed OCSP response can vouch for
-       the revoked serial for up to another 4 hours.
-    3. check the inventory for other live serials for this name. If renewal
-       replaced it and revoke_on_auto_renew is off -- or a renewal's best-effort
-       revoke failed -- there may be more than one. Step 1 retires only the
-       newest; retire each of the others with
-       'vx-cadno-ctl revoke --serial <serial>', which needs --force when the
-       serial is still the certificate stored for its subject.
+       a revoked serial for up to another 4 hours.
 
 `, keyPath, certname)
 }

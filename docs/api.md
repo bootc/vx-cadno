@@ -37,9 +37,9 @@ failure.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/certificate_status/{subject}` | Get status: `signed`, `requested`, or `revoked`; `404 Not Found` when the subject has neither a certificate nor a request, and `503 Service Unavailable` when either [could not be read](#when-storage-fails) |
-| `PUT` | `/certificate_status/{subject}` | Change state (`signed` or `revoked`); supports `cert_ttl` (seconds). Success is `204 No Content`. A `desired_state` other than `signed` or `revoked`, or a body that is not valid JSON, is `400 Bad Request`, and a body over 1 MiB is `413 Request Entity Too Large`. `revoked` returns `404 Not Found`, with a body naming the subject, when the inventory has no entry for it and no request is queued for it. It returns `409 Conflict` when the subject has only an unsigned CSR. This matches Puppet Server, which decides this on whether a request exists. It returns `503 Service Unavailable` when it cannot read whether one is queued, since neither other answer would be measured. It returns `409 Conflict` when the stored CRL was not signed by the CA certificate this process loaded (see the note below). It returns `503 Service Unavailable`, with the cause in the vx-cadno log, when the revocation failed for any other reason. `signed` returns `409 Conflict` when the queued CSR requests subject alternative names policy refuses ([`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr)) or extensions that disallow signing; both carry a body naming the cause. It also returns `409 Conflict` for a CSR queued under a subject ending in `.` or `-` before vx-cadno refused such names. The body begins `Subject hostname format is invalid`, as OpenVox Server's does. It says to clean the request, since nothing will make it signable. With no pending CSR, `signed` decides as OpenVox Server does, on whether the subject was ever issued. It answers `409 Conflict` with the body `Cannot sign certificate for host <subject> without a certificate request` when the subject holds a certificate or an inventory entry (so a revoked or cleaned one too). It answers `404 Not Found` when it has neither, and `503 Service Unavailable`, with the cause in the vx-cadno log, when storage could not say which. A queued CSR it will not sign for another reason is `409 Conflict` with a body giving the reason. Examples are a key below policy, a CSR that cannot be parsed or an expired CA certificate. A signature that failed, on storage, on a lock or in the CA key's signer, is `503 Service Unavailable` |
+| `PUT` | `/certificate_status/{subject}` | Change state (`signed` or `revoked`); supports `cert_ttl` (seconds). Success is `204 No Content`. A `desired_state` other than `signed` or `revoked`, or a body that is not valid JSON, is `400 Bad Request`, and a body over 1 MiB is `413 Request Entity Too Large`. `revoked` revokes every unexpired certificate the subject holds (see [below](#what-a-revocation-by-subject-covers)). It returns `404 Not Found`, with a body naming the subject, when the inventory has no entry for it and no request is queued for it. It returns `409 Conflict` when the subject has only an unsigned CSR. This matches Puppet Server, which decides this on whether a request exists. It returns `503 Service Unavailable` when it cannot read whether one is queued, since neither other answer would be measured. It returns `409 Conflict` when the stored CRL was not signed by the CA certificate this process loaded (see the note below). It returns `503 Service Unavailable`, with the cause in the vx-cadno log, when the revocation failed for any other reason. `signed` returns `409 Conflict` when the queued CSR requests subject alternative names policy refuses ([`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr)) or extensions that disallow signing; both carry a body naming the cause. It also returns `409 Conflict` for a CSR queued under a subject ending in `.` or `-` before vx-cadno refused such names. The body begins `Subject hostname format is invalid`, as OpenVox Server's does. It says to clean the request, since nothing will make it signable. With no pending CSR, `signed` decides as OpenVox Server does, on whether the subject was ever issued. It answers `409 Conflict` with the body `Cannot sign certificate for host <subject> without a certificate request` when the subject holds a certificate or an inventory entry (so a revoked or cleaned one too). It answers `404 Not Found` when it has neither, and `503 Service Unavailable`, with the cause in the vx-cadno log, when storage could not say which. A queued CSR it will not sign for another reason is `409 Conflict` with a body giving the reason. Examples are a key below policy, a CSR that cannot be parsed or an expired CA certificate. A signature that failed, on storage, on a lock or in the CA key's signer, is `503 Service Unavailable` |
 | `DELETE` | `/certificate_status/{subject}` | Revoke + delete cert and CSR (`puppet cert clean`). Success is `204 No Content`. `404 Not Found` when the subject has neither a certificate nor a pending request. `503 Service Unavailable`, with the cause in the vx-cadno log, when any step failed: nothing is deleted unless the certificate was revoked, so repeat the request once the cause is fixed. See the note below and [Authorization tiers](#authorization-tiers) |
-| `PUT` | `/certificate_status_by_serial/{serial}` | Revoke one specific serial, rather than whatever is newest for a subject. Admin-only. See [Revocation by serial](#revocation-by-serial) |
+| `PUT` | `/certificate_status_by_serial/{serial}` | Revoke one specific serial, rather than every certificate a subject holds. Admin-only. See [Revocation by serial](#revocation-by-serial) |
 
 `PUT` body:
 
@@ -47,11 +47,18 @@ failure.
 { "desired_state": "signed", "cert_ttl": 86400 }
 ```
 
-A revocation by subject takes the per-subject lock that signing and [renewal](#certificate-renewal) take, so it waits for an issuance already under way for that subject instead of overlapping it. That leaves two orderings, and both are answers rather than races. Either the revocation commits first and the renewal's under-lock re-check refuses it, or the renewal completes and the revocation then retires the serial it has just issued. [Revocation by serial](#revocation-by-serial) does not take that lock.
+A revocation by subject takes the per-subject lock that signing and [renewal](#certificate-renewal) take, so it waits for an issuance already under way for that subject instead of overlapping it. That leaves two orderings, and both are answers rather than races. Either the revocation commits first and the renewal's under-lock re-check refuses it, or the renewal completes and the revocation then retires the certificate it has just issued as well. [Revocation by serial](#revocation-by-serial) does not take that lock.
 
-The second ordering does *not* promise that the agent is left with nothing usable. A revocation retires the subject's latest serial and no other. It therefore leaves the agent nothing usable only where the renewal retired the certificate it replaced. That is the default, but not a guarantee: `revoke_on_auto_renew: false` keeps the predecessor deliberately, and on both paths that revocation is best-effort and only warns when it fails.
+<a id="what-a-revocation-by-subject-covers"></a>
+A revocation by subject revokes, in one CRL update:
 
-[`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) does *not* belong on that list, and the difference matters when you are containing an agent. A predecessor inside its overlap window is recorded, so revoking the subject retires it too, in the same call. What the setting does change is the failure mode above. A predecessor whose supersession was never recorded is not on the pending list either, so nothing but `revoke --serial` reaches it. `vx_cadno_supersede_failures_total` is what tells you one exists. A predecessor left behind stays valid for its own key, and still authenticates, because admission tests the serial presented rather than whatever certificate is on disk.
+- every certificate the inventory lists for the subject that has not expired, and the newest one even if it has;
+- any the subject has on the [pending-supersession list](configuration.md#delayed-supersession);
+- the certificate stored for the subject, if the CA certificate signed it, even when the inventory lists others and not that one.
+
+So it leaves the subject nothing usable, as in OpenVox Server. That includes a certificate that a renewal replaced and left valid, which would otherwise still authenticate: admission tests the serial presented rather than whatever certificate is on disk. To retire one certificate and keep the others, [revoke it by serial](#revocation-by-serial).
+
+vx-cadno logs `Certificate revoked` at `INFO` for each serial it adds to the CRL. If it cannot list the subject's certificates, it revokes those it can still find and answers `503`: repeat the request once storage is healthy. It does the same if it cannot read the stored certificate, which could be one the inventory does not list. If it cannot read the pending list, or an older inventory line has a malformed serial, it revokes the rest, logs a warning and answers `204`. A malformed serial on the subject's newest line answers `503` instead, once the rest are revoked, and repeating the request does not clear it.
 
 A revocation's wait for the per-subject lock is not short, and it is not bounded the way you would expect. A renewal holds the lock across its own wait for the CRL lock, so a busy deployment can keep a revocation queued. vx-cadno's 60-second `lockTimeout` bounds only a wait for *another replica*, because every backend serialises callers within one process on a lock that ignores the deadline. A revocation queued behind an issuance on the same replica therefore waits as long as that issuance takes. An autosigned CSR submission holds the subject lock while it signs, and the 60-second deadline does not cancel that signature.
 
@@ -64,11 +71,11 @@ Once that wait passes 60 seconds the revocation fails on every backend, never as
 
 The one exception is a wait for a *different process on the same host*, such as a `vx-cadno-ctl` command or a second vx-cadno server. SQLite and the filesystem reject that at acquisition like the others, uncounted, with an error naming the lock. See [running a second process against a live store](storage-backends.md#running-a-second-process-against-a-live-store).
 
-`vx-cadno-ctl` gives up after 30 seconds regardless, so treat a client-side timeout as *unknown* rather than failed. To settle it, ask the replica that served the request, since `GET /certificate_status/{subject}` answers from the CRL the revocation would have amended. Alternatively, repeat the revocation, which is a no-op if the first one landed. The logs settle only the failure direction (`Revoke failed`, a warning); a revocation that commits is logged at debug level, so it is silent at the default verbosity. A revocation that fails is answered with `503 Service Unavailable`, with the cause in the vx-cadno log; retrying is always safe, because revoking a serial already on the CRL is a no-op.
+`vx-cadno-ctl` gives up after 30 seconds regardless, so treat a client-side timeout as *unknown* rather than failed. To settle it, ask the replica that served the request, since `GET /certificate_status/{subject}` answers from the CRL the revocation would have amended. Alternatively, repeat the revocation, which is a no-op if the first one landed. The logs settle it too: `Certificate revoked` (`INFO`) names each serial a revocation added to the CRL, and `Revoke failed` (a warning) says that it did not finish. A revocation that fails is answered with `503 Service Unavailable`, with the cause in the vx-cadno log; retrying is always safe, because revoking a serial already on the CRL is a no-op.
 
 `POST /generate/{subject}` takes that same per-subject lock, so a revocation waits for a server-side key generation exactly as it waits for a signature, on every replica rather than only within one process. Close off issuance before revoking when you are containing an agent.
 
-A subject the inventory has no entry for is a `404 Not Found`, with a body naming it, matching Puppet Server and the [by-serial route's `404`](#revocation-by-serial). It is the only `404` this arm produces. A revocation that failed is a `503`. That covers a CRL or an inventory vx-cadno cannot read, a CRL it could not write and a lock it could not take. The only `409`s are the two described below: a subject holding only a request, and a stored CRL that the CA certificate did not sign.
+A subject the inventory has no entry for is a `404 Not Found`, with a body naming it, matching Puppet Server and the [by-serial route's `404`](#revocation-by-serial). It is the only `404` this arm produces. A revocation that failed is a `503`. That covers a CRL, an inventory or a stored certificate vx-cadno cannot read, a CRL it could not write and a lock it could not take. The only `409`s are the two described below: a subject holding only a request, and a stored CRL that the CA certificate did not sign.
 
 A subject holding **only an unsigned CSR** looks like it belongs with the `404` but does not: it answers `409 Conflict` with a body saying so. It has no inventory entry either, so vx-cadno reports the same absence internally. The split is deliberate. Puppet Server decides this on whether a *request* exists rather than on anything about the certificate. `puppetserver-ca-cli` branches on the pair, printing different messages and exiting `1` against `24`. Sign the request or [clean](#certificate-status) it; there is nothing to revoke until it is signed.
 
@@ -80,7 +87,7 @@ The counter will not separate a mistyped certname from a lost inventory that ans
 
 The structured backends answer from an index that verifies nothing, so both cases arrive identical there. Compare against `GET /certificate_statuses` (`vx-cadno-ctl list --all`) instead, which reads the certificate index rather than the inventory. A subject it still reports as `signed` is one whose inventory entry has gone, not whose certificate has.
 
-Nor is either status code a statement about [`vx_cadno_crl_update_failures_total`](metrics.md#crl) in either direction. A revocation refused at the subject lock is an uncounted `503` (the case described above). A `404` may still have moved the counter on its way out, because a revocation retires any superseded predecessor before it looks the subject up.
+Nor is either status code a statement about [`vx_cadno_crl_update_failures_total`](metrics.md#crl) in either direction. A revocation refused at the subject lock is an uncounted `503` (the case described above). A `404` may still have moved the counter on its way out, because a revocation retires any superseded predecessor whether or not the inventory lists the subject.
 
 > **Note:** revoking amends the CA certificate's own CRL, so it fails with
 > `409 Conflict` when the stored CRL was not signed by the CA certificate this
@@ -136,26 +143,23 @@ Fingerprints are uppercase hex pairs and each SAN carries its `DNS:` or `IP:` pr
 ### Revocation by serial
 
 `PUT /certificate_status/{subject}` with `desired_state: revoked` revokes
-whichever serial is *newest* for that subject. That is what an operator almost
-always wants, but it leaves one state unreachable: a certificate that a later
-issuance for the same subject displaced without retiring, and *without vx-cadno
-recording that it owes it a revocation*. Asking for the subject then revokes
-the live replacement and leaves the superseded certificate valid, which is
-worse than doing nothing.
+[every unexpired certificate the subject
+holds](#what-a-revocation-by-subject-covers). That is what you want when you are
+locking a node out. It is not what you want when an old certificate was left
+valid and its replacement is in use, because it takes the replacement too.
 
-A predecessor inside an overlap window is not in that state: it is on the
-pending-supersession list, and revoking the subject retires everything of that
-subject's the list names, in the same call. What stays unreachable is a
-predecessor whose retirement was never recorded at all: an immediate-path
-revoke that failed, or a supersession vx-cadno could not write down.
+An old certificate can be left valid by a failure: an immediate revocation that
+failed, or a supersession vx-cadno could not record.
 `vx_cadno_supersede_failures_total` is what tells you one exists.
 
-Two further causes are deliberate rather than failures. First, with
+Three causes are deliberate rather than failures. First, with
+[`revoke_on_auto_renew: false`](#certificate-renewal) an auto-renewal leaves the
+certificate it replaces valid. Second, with
 [`allow_duplicate_certs`](configuration.md#duplicate-certificate-requests) on,
 signing a request queued beside a certificate replaces that certificate without
 retiring it. No metric counts that; the `INFO` line logged when the request was
 accepted (`Accepting a duplicate certificate request (allow_duplicate_certs)`)
-names the serial left valid, and the inventory has it too. Second, a
+names the serial left valid, and the inventory has it too. Third, a
 certificate vx-cadno manages (a
 [`managed_certs`](configuration.md#managed-certificates) entry or its own
 serving certificate) replaces a different, unrevoked certificate stored for the
@@ -164,7 +168,7 @@ vx-cadno could read the certificate it was replacing, it also logged that serial
 at the time, as `displaced_serial`.
 
 `PUT /certificate_status_by_serial/{serial}` names the
-certificate instead of the subject, so it can reach any of these.
+certificate instead of the subject, so it can retire any of these on its own.
 
 The serial is hexadecimal, in any case, with or without leading zeros and with
 or without one `0x` prefix (as the filesystem inventory writes it). It is
@@ -425,7 +429,7 @@ The re-read is best-effort in one direction: if the storage read itself fails, t
 > - Retiring it *immediately*, with no overlap window configured: nothing will try again. A CRL that could not be read, re-signed or written also counts in `vx_cadno_crl_update_failures_total`.
 > - Retiring it *later*, with [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) set: the counter takes every failure to record the supersession, because a supersession that was never recorded is lost outright rather than merely missing from the CRL. See [delayed supersession](metrics.md#delayed-supersession).
 >
-> A superseded certificate left valid this way is reachable only by [revocation by serial](#revocation-by-serial): asking for its subject would revoke the replacement instead.
+> Retire a superseded certificate left valid this way with [revocation by serial](#revocation-by-serial): revoking its subject would revoke the replacement as well.
 
 ### Renewal eligibility
 
@@ -509,6 +513,12 @@ deleted, `not-found` those that hold nothing, and `clean-errors` those with a
 step that failed or a name that is not a valid certname. As there, a certificate
 that could not be revoked has been kept, so clean the subjects in `clean-errors`
 again once the cause, which is in the vx-cadno log, is fixed.
+
+The response comes after the last subject, and vx-cadno cannot send one more
+than 60 seconds after the request arrived. What it has revoked and deleted by
+then stays so, but the caller does not learn which. On etcd and Redis each
+subject costs a read of the whole inventory, about 0.1 seconds with 50,000
+entries in it, so with an inventory that size send at most 200 names at a time.
 
 Unlike `POST /sign`, an empty, absent or `null` `certnames` answers
 `400 Bad Request` with the body `certnames must not be empty`.
@@ -706,8 +716,9 @@ that does. With it off, the two differ as follows:
   vx-cadno's `Clean failed` warning names the subject and the cause (`Bulk clean
   failed` for `PUT /clean`).
 
-  It revokes the certificate in storage, not only the newest one the inventory
-  lists for the subject. When the inventory has no entry for it, because the
+  It revokes [what a revocation by subject
+  does](#what-a-revocation-by-subject-covers), and always the certificate in
+  storage. When the inventory has no entry for it, because the
   inventory was lost or vx-cadno stopped between the two writes, vx-cadno adds
   the entry and revokes the certificate by its own serial, where
   [`PUT /certificate_status`](#certificate-status) answers `404`. It answers
@@ -813,7 +824,7 @@ The CN allow list is not fixed for the life of the process: `SIGHUP` (or `system
 
 Two limits apply when you rely on that to decommission a host. `--puppet-server` itself is frozen at startup (only the file is re-read). Condition 2 is also untouched by a reload: a certificate carrying `pp_cli_auth=true`, which OpenVox Server issues to itself by default, remains an admin credential until it is revoked or vx-cadno is restarted with `--no-pp-cli-auth`. Revoking the certificate (`vx-cadno-ctl revoke`, or `PUT /certificate_status/{subject}` with `desired_state: revoked`) is the step that actually removes admin authority.
 
-No *new* `pp_cli_auth` grant can be requested through this API: authorization-arc OIDs are stripped from submitted CSRs so that no request can ask for elevated privileges. Mint one offline with [`vx-cadno generate --pp-cli-auth`](operator-cli.md#administrator-credentials), which also documents what the grant covers and the three steps needed to withdraw it.
+No *new* `pp_cli_auth` grant can be requested through this API: authorization-arc OIDs are stripped from submitted CSRs so that no request can ask for elevated privileges. Mint one offline with [`vx-cadno generate --pp-cli-auth`](operator-cli.md#administrator-credentials), which also documents what the grant covers and how to withdraw it.
 
 An existing holder can still obtain a *fresh certificate* carrying the grant, because renewal preserves authorization-arc OIDs deliberately, with or without a CSR (see [Certificate renewal](#certificate-renewal) above). That is not an escalation, since it requires already holding one. It does mean a compromised admin credential can renew itself into a new serial and a new validity window, and through the CSR path onto a new key. Withdrawing one is therefore not a matter of waiting for it to expire. Each such renewal writes the same [audit record](configuration.md#audit-events) that minting one does, `event=certificate.auth_grant_issued`, with a `renewal` attribute saying whether the key changed. See [administrator credentials](operator-cli.md#administrator-credentials).
 

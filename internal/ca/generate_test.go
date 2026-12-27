@@ -900,9 +900,8 @@ var _ = Describe("CA GenerateWithOptions replacement", func() {
 
 	It("revokes the stored certificate's serial, not the inventory's latest", func() {
 		// The inventory's newest row for a subject and the certificate actually
-		// in storage can diverge. revokeLocked resolves the former, which is
-		// why this path uses the stored certificate instead: putting the wrong
-		// serial on the CRL cannot be undone.
+		// in storage can diverge. This path replaces the latter, so that is the
+		// one it revokes: putting the wrong serial on the CRL cannot be undone.
 		first, err := myCA.GenerateWithOptions(ctx, "diverged-node", ca.GenerateOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		storedSerial := serialOf(first)

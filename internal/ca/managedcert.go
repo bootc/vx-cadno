@@ -1060,7 +1060,7 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 		// Report, before issuing, any certificate this CA holds for the name
 		// that the entry does not account for. The issuance proceeds either
 		// way -- refusing would stall the self-heal #242's failure table
-		// requires -- but a credential that stops being reachable by certname
+		// requires -- but a credential left valid with nothing due to retire it
 		// is not something to let pass silently.
 		c.warnIfDisplacingUnderSubjectLock(ctx, subject, current)
 
@@ -1084,8 +1084,8 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 // `current`, which came from the entry's own store -- and on the absent,
 // unparseable and key-unusable arms that is either nothing or something older
 // than the CA has on file. The replaced certificate then stays valid while the
-// CA's record points at its successor, so `revoke --certname` reaches the new
-// one and the old one is addressable only by serial.
+// CA's record points at its successor. `revoke --certname` would revoke both, so
+// retiring the old one alone needs its serial.
 //
 // This says so, loudly, and then lets the issuance proceed. Two earlier designs
 // were tried and a third was considered and refused; all three are recorded
@@ -1117,7 +1117,7 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 // The check is one-directional, and deliberately so. Renew and AutoRenew also
 // end in issueLeafLocked's unconditional SaveCert, so the holder of a displaced
 // certificate can renew and take cert/<subject> back -- leaving the *managed*
-// certificate reachable only by serial, with no warning, because neither agent
+// certificate valid but no longer stored, with no warning, because neither agent
 // renewal path consults c.ManagedCerts. The operator's RenewStored does, and
 // refuses a managed subject (#247): an operator asking is a deliberate act the
 // CA can answer, where an agent renewing itself is not.
@@ -1178,14 +1178,14 @@ func (c *CA) warnIfDisplacingUnderSubjectLock(ctx context.Context, subject strin
 		return
 	}
 	// SECURITY: a credential this CA issued stays valid while the record that
-	// names it is replaced, so by-name revocation will no longer reach it. That
-	// is an authorisation fact an operator has to be told, with the address they
-	// need to act on it.
+	// names it is replaced, and nothing revokes it later. That is an
+	// authorisation fact an operator has to be told, with the serial, since
+	// revoking by name would take the managed certificate with it.
 	// NIST 800-53: AU-2 (Event Logging), AC-6 (Least Privilege)
 	slog.Warn("A managed certificate is replacing a different certificate stored for its name; "+
-		"the replaced certificate stays valid and is no longer reachable by certname. "+
-		"Retire it with 'vx-cadno-ctl revoke --serial <hex>' if it must go, or give the "+
-		"managed certificate a name of its own",
+		"the replaced certificate stays valid, and revoking by certname would revoke the "+
+		"managed one too. Retire it alone with 'vx-cadno-ctl revoke --serial <hex>' if it "+
+		"must go, or give the managed certificate a name of its own",
 		"subject", subject, "displaced_serial", serialHexStr(stored.SerialNumber),
 		"displaced_not_after", stored.NotAfter.UTC().Format(time.RFC3339))
 }
@@ -1353,12 +1353,10 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 		//
 		// What this restores, precisely: the blob every reader of
 		// cert/<subject> consults -- certificate status, IsRevoked, and the
-		// next pass's displacement check. What it does NOT restore is
-		// `revoke --certname`, which resolves through the inventory
-		// (LatestSerialForSubject), whose newest row still names the orphan
-		// because issueLeafLocked appended it before the store was asked. So
-		// the predecessor's serial is logged unconditionally below, alongside
-		// the remedy that does reach it.
+		// next pass's displacement check. The inventory's newest row still
+		// names the orphan, because issueLeafLocked appended it before the store
+		// was asked. `revoke --certname` reaches the predecessor all the same,
+		// since it revokes every unexpired certificate listed for the name.
 		//
 		// Only when the predecessor is ours. On the not-ours arm `current` is a
 		// certificate this CA did not issue, and installing that in the CA's own
@@ -1384,8 +1382,7 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 		}
 		// Reported on every arm where a predecessor exists, including the one
 		// where the restore succeeded: that is the arm with no other trace of
-		// its serial, and it is the serial an operator needs, because by-name
-		// revocation resolves to the orphan instead.
+		// its serial.
 		//
 		// The remedy differs by provenance. A predecessor this CA issued can be
 		// retired by serial; one it did not has no inventory row, so
@@ -1399,8 +1396,7 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 				"subject", subject, "predecessor_serial", serialHexStr(current.SerialNumber))
 		case current != nil:
 			slog.Warn("A managed certificate could not be stored; the predecessor remains in "+
-				"service and by-name revocation will not reach it. Retire it with "+
-				"'vx-cadno-ctl revoke --serial <hex>' if it must go",
+				"service. Retire it with 'vx-cadno-ctl revoke --serial <hex>' if it must go",
 				"subject", subject, "predecessor_serial", serialHexStr(current.SerialNumber))
 		}
 		return false, fmt.Errorf("writing the material for %s to its store: %w", subject, err)

@@ -197,26 +197,25 @@ vx-cadno-ctl sign --all
 ### Revoking and cleaning
 
 ```bash
-# Revoke a certificate (the most recent one issued for that name). The revoked
-# certificate stays in storage, and the node cannot enrol again until it is
-# cleaned (below), as with `puppetserver ca clean` -- unless allow_duplicate_certs
-# is set, which lets the next CSR through regardless.
+# Revoke every unexpired certificate issued for a name, including any that a
+# renewal replaced and left valid. The certificate stays in storage, and the node
+# cannot enrol again until it is cleaned (below), as with `puppetserver ca
+# clean` -- unless allow_duplicate_certs is set, which lets the next CSR through
+# regardless.
 vx-cadno-ctl revoke --certname agent.example.com
 
-# Revoke one exact certificate by serial. Use this when a replacement has
-# already been issued for the same name and the one it displaced was never
-# retired: --certname would now revoke the live replacement and leave the
-# superseded certificate valid. Serials are hexadecimal, in any case, and are
-# what `openssl x509 -noout -serial` prints.
+# Revoke one exact certificate by serial, and no other. Use this when a
+# replacement is in use and the certificate it replaced was left valid:
+# --certname would revoke the replacement too. Serials are hexadecimal, in any
+# case, and are what `openssl x509 -noout -serial` prints.
 #
-# With superseded_cert_revoke_after_sec set, --certname does reach a predecessor
-# still inside its overlap window, so this is for the cases it cannot: a
-# supersession that was never recorded, or an immediate revocation that failed
-# (vx_cadno_supersede_failures_total is what tells you either exists), a
-# certificate replaced by signing a request queued under allow_duplicate_certs
-# (nothing counts it; the INFO line "Accepting a duplicate certificate request"
-# names the serial), and cutting an active window short for a certificate you
-# now believe is compromised.
+# A certificate can be left valid because its supersession was never recorded or
+# its immediate revocation failed (vx_cadno_supersede_failures_total is what
+# tells you either exists), or because it was replaced by signing a request
+# queued under allow_duplicate_certs (nothing counts it; the INFO line
+# "Accepting a duplicate certificate request" names the serial). Use it as well
+# to cut an active overlap window short for a certificate you now believe is
+# compromised.
 # Revoking a serial the sweep still has queued is safe -- re-revoking a listed
 # serial is a no-op.
 vx-cadno-ctl revoke --serial 472C95FAA0DAE424BD7E911E26066010
@@ -1088,7 +1087,8 @@ default). If the name is vx-cadno's own hostname, the command
 says so: you may be revoking the certificate vx-cadno is currently serving.
 
 `--force` revokes the serial of the certificate in storage, which is not
-necessarily every live serial for the name. See the withdrawal note below.
+necessarily every live serial for the name. Retire any other with `vx-cadno-ctl
+revoke --serial <hex>`: `--certname` would revoke the replacement too.
 
 **To replace a certificate while the server runs, use `vx-cadno-ctl renew`
 instead** (see [subcommands](#subcommands)). The two are not alternatives:
@@ -1121,28 +1121,20 @@ The full list is under [authorization tiers](api.md#authorization-tiers).
 The command prints a warning about the grant and how to withdraw it before it
 issues, and requires `--key-out`.
 
-**Withdrawing the grant is not one step:**
+**Withdrawing the grant takes two steps:**
 
-1. `vx-cadno-ctl revoke --certname <name>` revokes the newest serial.
+1. `vx-cadno-ctl revoke --certname <name>` revokes every unexpired certificate
+   issued for the name.
 2. **Wait for every replica to reload the CRL.** Each holds its own CRL cache,
    so a revocation made elsewhere takes effect only once the process reloads it,
    which it does within `crl_sync_interval_sec` (60 seconds by default). A
    replica whose `vx_cadno_crl_sync_failures_total` keeps rising keeps the CRL
    it already holds: restart it. Even afterwards a pre-signed OCSP response
-   already handed out can vouch for the revoked serial for up to another four
+   already handed out can vouch for a revoked serial for up to another four
    hours.
-3. **Check the inventory for other live serials for that name.** With
-   `revoke_on_auto_renew: false`, or after a renewal whose best-effort revoke
-   failed, more than one can be valid. Step 1 retires only the newest; retire
-   each of the others with `vx-cadno-ctl revoke --serial <serial>` (as the
-   inventory writes it, `0x` prefix and all, or as bare hex). That needs
-   `--force` where the serial is still the certificate stored for its
-   subject. Step 2 applies to each of them: a replica honours a revocation
-   only once it reloads.
 
-Choose `--ttl` with that in mind even so. Every extra live serial is another
-round of the three steps above, and the operator retiring the credential has to
-find them all. A short lifetime bounds the damage of missing one.
+Choose a short `--ttl` all the same. It bounds the damage of a credential nobody
+remembers to revoke.
 
 `no_pp_cli_auth: true` makes the extension grant nothing, and the command
 refuses rather than minting an inert certificate. Treat that as a convenience

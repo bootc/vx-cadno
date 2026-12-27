@@ -1375,9 +1375,8 @@ var _ = Describe("Reconciling a managed certificate", func() {
 				"a certificate nobody can use must not be left live for its full lifetime")
 
 			// And the CA's own record names the certificate actually in
-			// service, not the revoked orphan. Left pointing at the orphan, an
-			// operator's `revoke --certname` would resolve to it, report
-			// success, and retire nothing.
+			// service, not the revoked orphan. Left pointing at the orphan,
+			// certificate status would report this subject as revoked.
 			restored, err := store.GetCert(ctx, subject)
 			Expect(err).NotTo(HaveOccurred())
 			rblock, _ := pem.Decode(restored)
@@ -1386,6 +1385,8 @@ var _ = Describe("Reconciling a managed certificate", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rcert.SerialNumber).To(Equal(predecessor.SerialNumber),
 				"the CA's record must be put back to the predecessor still in service")
+			Expect(myCA.IsRevokedSerial(ctx, predecessor.SerialNumber)).To(BeFalse(),
+				"the rollback must revoke the orphan alone")
 
 			// And not merely recorded for later: an immediate revocation is on
 			// the CRL now, with nothing waiting on a sweep.
@@ -1560,9 +1561,9 @@ var _ = Describe("Reconciling a managed certificate", func() {
 			Expect(entries).To(HaveLen(1))
 			Expect(entries[0].Serial).To(Equal(serialHexStr(predecessor.SerialNumber)))
 			// The subject on the list is functional, not decorative:
-			// retireSupersededForSubjectLocked matches it by exact string
-			// equality, so a different spelling here silently loses this
-			// predecessor from `revoke --certname`.
+			// pendingForSubjectLocked matches it by exact string
+			// equality, so with a different spelling here `revoke --certname`
+			// would leave it on the list.
 			Expect(entries[0].Subject).To(Equal(subject))
 		})
 
@@ -1660,9 +1661,8 @@ var _ = Describe("Reconciling a managed certificate", func() {
 
 			Expect(myCA.Revoke(ctx, subject)).Error().To(Succeed())
 			// Confirm the revocation landed on the certificate this spec is
-			// about. Revoke resolves the subject to its current certificate, so
-			// if that were ever something other than the one in the store, the
-			// assertions below would be about a certificate nobody revoked.
+			// about, or the assertions below would be about a certificate
+			// nobody revoked.
 			wasRevoked, rerr := myCA.IsRevokedSerial(ctx, predecessor.SerialNumber)
 			Expect(rerr).NotTo(HaveOccurred())
 			Expect(wasRevoked).To(BeTrue())
@@ -1685,8 +1685,7 @@ var _ = Describe("Reconciling a managed certificate", func() {
 		// this path retires comes from the entry's own store -- which on the
 		// absent arm is nothing. Without a guard, a managed entry configured for
 		// a name that already has a certificate overwrites the CA's record of it
-		// while leaving it valid, unrevoked, and no longer reachable by
-		// `revoke --certname`: a live credential nothing can retire.
+		// while leaving it valid, with nothing due to revoke it.
 		It("issues anyway, and leaves the other certificate valid", func() {
 			// The mechanism must not stall (#242's failure table requires the
 			// next pass to reissue), and it must not revoke a credential it
@@ -1723,7 +1722,7 @@ var _ = Describe("Reconciling a managed certificate", func() {
 
 		It("logs the displacement, naming the serial and a remedy", func() {
 			// After the refusal design was abandoned this warning is the ONLY
-			// record that a live credential stopped being reachable by certname.
+			// record that a live credential was left with nothing due to revoke it.
 			// Deleting the call, or dropping the serial from it, would otherwise
 			// fail nothing.
 			existing, err := myCA.GenerateWithOptions(ctx, subject, GenerateOptions{
@@ -1740,9 +1739,9 @@ var _ = Describe("Reconciling a managed certificate", func() {
 			_, err = reconcile()
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(buf.String()).To(ContainSubstring("no longer reachable by certname"))
+			Expect(buf.String()).To(ContainSubstring("the replaced certificate stays valid"))
 			Expect(buf.String()).To(ContainSubstring(serialHexStr(incumbent.SerialNumber)),
-				"the warning must name the displaced serial; it is the only way to address it")
+				"the warning must name the displaced serial; it is the only way to retire it alone")
 			Expect(buf.String()).To(ContainSubstring("revoke --serial"))
 		})
 
@@ -1757,7 +1756,7 @@ var _ = Describe("Reconciling a managed certificate", func() {
 
 			_, err = reconcileAt(dueWindow)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(buf.String()).NotTo(ContainSubstring("no longer reachable by certname"))
+			Expect(buf.String()).NotTo(ContainSubstring("the replaced certificate stays valid"))
 		})
 
 		It("leaves a certificate with different usages alone too", func() {

@@ -165,6 +165,23 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 			Entry("OpenVox Server's after ours", "web.example.com", "4"),
 		)
 
+		It("EntriesForSubject lists a name's certificates whichever implementation issued them", func() {
+			entries, err := svc.EntriesForSubject(ctx, "agent.example.com")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entries).To(Equal([]InventoryEntry{
+				{Serial: "2", NotBefore: "2026-01-02T00:00:00UTC", NotAfter: "2031-01-02T00:00:00UTC", Subject: "agent.example.com"},
+				{Serial: "9F3C", NotBefore: "2026-02-01T00:00:00UTC", NotAfter: "2031-02-01T00:00:00UTC", Subject: "agent.example.com"},
+			}))
+			_, err = svc.EntriesForSubject(ctx, "agent")
+			Expect(err).To(MatchError(fs.ErrNotExist))
+		})
+
+		It("EntriesForSubject refuses an inventory that was altered", func() {
+			Expect(svc.Backend().Put(ctx, KeyInventory, []byte(ovsAgentLine+"\n"), BlobPrivate)).To(Succeed())
+			_, err := svc.EntriesForSubject(ctx, "agent.example.com")
+			Expect(err).To(MatchError(ErrInventoryTampered))
+		})
+
 		It("resolves a name only OpenVox Server issued", func() {
 			// This is the lookup revocation by name goes through. Read as
 			// "CN=agent.example.com", OpenVox Server's line never matched, so

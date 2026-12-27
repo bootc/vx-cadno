@@ -317,8 +317,8 @@ projection falls back to the stored PEM. `not_after` is indexed alongside
 `state` ahead of the queries that would use it (see the note in
 [the certificate-index migration](../../internal/storage/20260725000000_certindex.go)).
 
-This turns appends and revocation lookups (`LatestSerialForSubject`) into
-single-row operations instead of scanning the whole inventory. Integrity uses a
+This turns appends and revocation lookups (`EntriesForSubject`) into
+indexed operations instead of scanning the whole inventory. Integrity uses a
 **hash chain** rather than a whole-blob HMAC. See
 [the inventory store](inventory-store.md) for the full design.
 
