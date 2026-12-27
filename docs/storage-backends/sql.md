@@ -330,8 +330,9 @@ included.
 
 If the connection is lost or times out while vx-cadno is saving something, the
 database may have saved it or not. The error says so only if that happened while
-committing a transaction; for any other write, it reports just the lost connection
-or the timeout. Either way, check before repeating the operation.
+writing to the inventory or committing a transaction; for any other write, it
+reports just the lost connection or the timeout. Either way, check before
+repeating the operation.
 
 On the command line, as for PostgreSQL:
 
