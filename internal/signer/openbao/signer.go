@@ -220,7 +220,9 @@ func decodeTransitSignature(sig string) ([]byte, error) {
 	return der, nil
 }
 
-// transitHashAlgorithm maps a crypto.Hash to Transit's hash_algorithm name.
+// transitHashAlgorithm maps a crypto.Hash to Transit's hash_algorithm name. It
+// allows the hashes that checkSignRequest in internal/signer does, whose comment
+// names every list to keep in step.
 func transitHashAlgorithm(h crypto.Hash) (string, error) {
 	switch h {
 	case crypto.SHA256:

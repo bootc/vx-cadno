@@ -143,7 +143,9 @@ var errSignRequestRefused = errors.New("signing request refused")
 // digest. Nothing signs with RSA-PSS, and SHA-1 appears only in key
 // identifiers, which are hashed and never signed. internal/ca refuses any
 // other CA key type at load and import, which is what keeps this list
-// complete; the OpenBao signer allows the same three (transitHashAlgorithm).
+// complete. Two other lists have to change with it: the OpenBao signer allows
+// the same three (transitHashAlgorithm), and internal/ca accepts them when it
+// verifies a certificate that crypto/x509 cannot parse (rawSignatureAlgorithms).
 //
 // A digest of the wrong length is refused too. The RSA and ECDSA signers in
 // crypto check that themselves today, but this is the trust boundary, so it
