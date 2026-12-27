@@ -184,7 +184,7 @@ func (c *CA) cleanupExpiredStep(parent context.Context, cutoff time.Time,
 			n := new(big.Int)
 			if _, ok := n.SetString(e.Serial, 16); !ok {
 				slog.Warn("Cleanup: malformed serial in pruned inventory entry, skipping its CRL, cache and stored certificate cleanup",
-					"serial", e.Serial, "subject", e.Subject, "remedy", leftBehindRemedy)
+					"serial", e.Serial, "subject", e.Subject, "key", storage.CertKey(e.Subject), "remedy", leftBehindRemedy)
 				continue
 			}
 			key := serialHexStr(n)
@@ -279,7 +279,8 @@ func (c *CA) dropCRLEntriesLocked(ctx context.Context, removed map[string]*big.I
 // leftBehindRemedy is logged when the cleanup may have left an expired
 // certificate in storage. It asks for the expiry to be checked first because a
 // clean revokes, and the stored one may be a renewal.
-const leftBehindRemedy = "if the stored certificate has expired, clean the subject (vx-cadno-ctl clean) so that it can enrol again"
+const leftBehindRemedy = "if the stored certificate has expired, clean the subject (vx-cadno-ctl clean) so that it can enrol again; " +
+	"if the clean fails because the certificate cannot be parsed, remove its key from storage by hand"
 
 // deleteStoredCertIfSerialMatches deletes the signed certificate stored for
 // subject only when its serial, compared as a number, equals expectSerial.
@@ -299,7 +300,7 @@ func (c *CA) deleteStoredCertIfSerialMatches(ctx context.Context, subject, expec
 	}
 	if err != nil {
 		slog.Warn("Cleanup: kept the stored certificate, because it could not be read",
-			"subject", subject, "serial", expectSerial, "error", err, "remedy", leftBehindRemedy)
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject), "error", err, "remedy", leftBehindRemedy)
 		return
 	}
 	// Not x509.ParseCertificate, which refuses some certificates that OpenVox
@@ -307,8 +308,8 @@ func (c *CA) deleteStoredCertIfSerialMatches(ctx context.Context, subject, expec
 	serial := SerialFromPEM(certPEM)
 	if serial == nil {
 		slog.Warn("Cleanup: kept the stored certificate, because it holds no readable serial to compare",
-			"subject", subject, "serial", expectSerial,
-			"remedy", "remove the stored file from storage by hand, or the subject may not be able to enrol again")
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject),
+			"remedy", "remove this key from storage by hand, or the subject may not be able to enrol again")
 		return
 	}
 	if serial.Cmp(want) != 0 {
@@ -317,6 +318,6 @@ func (c *CA) deleteStoredCertIfSerialMatches(ctx context.Context, subject, expec
 	}
 	if err := c.Storage.DeleteCert(ctx, subject); err != nil {
 		slog.Warn("Cleanup: failed to delete expired signed certificate",
-			"subject", subject, "serial", expectSerial, "error", err, "remedy", leftBehindRemedy)
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject), "error", err, "remedy", leftBehindRemedy)
 	}
 }
