@@ -148,6 +148,10 @@ $ tar xzf vx-cadno_${VERSION}_linux_amd64.tar.gz
 Releases up to 1.0.0-beta1 name their files `openvox-ca_*`, so use `openvox-ca`
 in place of `vx-cadno` in each file name.
 
+The binaries carry no symbol table or debug information, in the tarballs as in
+the packages and images. Panic traces still name every function and line. To
+inspect variables in a debugger, [build from source](#building-from-source).
+
 See [running under systemd](systemd.md) for the rest of a VM install.
 
 ## Building from source

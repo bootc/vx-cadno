@@ -3455,6 +3455,18 @@ func distArchiveFiles(bins []string) []archiveEntry {
 	return append(files, archiveEntry{name: distUnitFile, mode: 0644})
 }
 
+// releaseBuildFlags are the go build flags of every published binary, the
+// container images' included, so that a release's binaries are identical in the
+// tarball, the packages and the images (#364). Each Dockerfile spells them out
+// for itself, and verifyReleaseBuilds holds the two together.
+//
+// -trimpath keeps the builder's paths out of the binaries, so the result does
+// not depend on which machine built it. -s -w drop the symbol table and the
+// DWARF, about 30% of the file; panic traces do not need either. Go does not
+// record -ldflags in the build info of a -trimpath build, so `go version -m`
+// cannot show that two binaries differ in them: only comparing the bytes can.
+var releaseBuildFlags = []string{"-trimpath", "-ldflags=-s -w"}
+
 // buildDistVariant builds one variant's tarball into distDir and returns its
 // SHA-256 checksum. The artefact is named vx-cadno_VER_NAME.tar.gz and
 // contains both binaries plus the systemd unit.
@@ -3469,11 +3481,9 @@ func buildDistVariant(distDir, ver string, v distVariantSpec) (string, error) {
 	defer os.RemoveAll(tmpDir)
 
 	for _, cmd := range bins {
-		// -trimpath keeps builder paths out of the binaries so artefacts are
-		// reproducible across build machines.
-		if err := sh.RunWith(v.env, "go", "build", "-trimpath",
-			"-o", filepath.Join(tmpDir, cmd),
-			"./cmd/"+cmd); err != nil {
+		args := append([]string{"build"}, releaseBuildFlags...)
+		args = append(args, "-o", filepath.Join(tmpDir, cmd), "./cmd/"+cmd)
+		if err := sh.RunWith(v.env, "go", args...); err != nil {
 			return "", fmt.Errorf("build %s for %s: %w", cmd, v.name, err)
 		}
 	}
@@ -10887,6 +10897,10 @@ func (Dev) Check() error {
 	if err := verifyImageUIDs(); err != nil {
 		return err
 	}
+	fmt.Println("Checking the images build the binaries the release tarballs hold...")
+	if err := verifyReleaseBuilds(); err != nil {
+		return err
+	}
 	fmt.Println("Checking that every guard claiming dev:check is wired into it...")
 	if err := verifyDevCheckWiring(); err != nil {
 		return err
@@ -11740,6 +11754,84 @@ func symlinkAbove(dest, name string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// verifyReleaseBuilds asserts that the published images build their binaries as
+// the release tarballs are built: with releaseBuildFlags, and with the Go
+// release go.mod names, which is the one the Release workflow's setup-go
+// installs. Otherwise the same source gives a different binary in each (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyReleaseBuilds() error {
+	paths, err := filepath.Glob("Dockerfile.*")
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return errors.New("no Dockerfile.* at the repository root, so there is no image build to check")
+	}
+	toolchain, err := goModToolchain("go.mod")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range paths {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := verifyReleaseBuildsIn(src, toolchain); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+var (
+	// dockerfileGoImageRE finds the golang base image's version. The digest
+	// that follows it decides what is pulled, which this cannot check.
+	dockerfileGoImageRE = regexp.MustCompile(`(?m)^FROM golang:([0-9][0-9A-Za-z.]*)\S* AS builder$`)
+	// dockerfileGoBuildRE finds each go build, capturing its flags and package.
+	dockerfileGoBuildRE = regexp.MustCompile(`\bgo build (.*?) ?-o \S+\s+\./cmd/([\w-]+)/?`)
+)
+
+// verifyReleaseBuildsIn is verifyReleaseBuilds over one Dockerfile's contents
+// and a GOTOOLCHAIN value.
+func verifyReleaseBuildsIn(src []byte, toolchain string) error {
+	dockerfile := string(withoutCommentLines(src))
+	var errs []error
+
+	from := dockerfileGoImageRE.FindAllStringSubmatch(dockerfile, -1)
+	switch {
+	case len(from) != 1:
+		errs = append(errs, fmt.Errorf("found %d golang builder stages matching %q, not one; if the stage was "+
+			"reshaped, teach verifyReleaseBuilds to find it", len(from), dockerfileGoImageRE))
+	case "go"+from[0][1] != toolchain:
+		errs = append(errs, fmt.Errorf("builds with golang:%s, but go.mod asks for %s, which builds the release "+
+			"tarballs; move them together, or the two hold different binaries", from[0][1], toolchain))
+	}
+
+	// As the shell passes them: a quoted flag is one argument.
+	want := make([]string, 0, len(releaseBuildFlags))
+	for _, f := range releaseBuildFlags {
+		if name, value, ok := strings.Cut(f, "="); ok {
+			f = name + `="` + value + `"`
+		}
+		want = append(want, f)
+	}
+	var built []string
+	for _, m := range dockerfileGoBuildRE.FindAllStringSubmatch(dockerfile, -1) {
+		built = append(built, m[2])
+		if got := strings.TrimSpace(m[1]); got != strings.Join(want, " ") {
+			errs = append(errs, fmt.Errorf("builds %s with %q, but releaseBuildFlags in magefile.go, which build "+
+				"the release tarballs, are %q", m[2], got, strings.Join(want, " ")))
+		}
+	}
+	if !slices.Equal(built, distBinaries()) || strings.Count(dockerfile, "go build") != len(built) {
+		errs = append(errs, fmt.Errorf("found go build lines for %v, not one each for %v; if they were reshaped, "+
+			"teach verifyReleaseBuilds to find them", built, distBinaries()))
+	}
+	return errors.Join(errs...)
 }
 
 // goModToolchainRE matches the two go.mod lines that name a toolchain.

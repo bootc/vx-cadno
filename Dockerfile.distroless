@@ -15,9 +15,10 @@ RUN go mod download
 
 COPY . .
 ENV CGO_ENABLED=0 GOOS=linux
-# -trimpath, as the release tarballs are built (buildDistVariant in
-# magefile.go): it keeps the builder's paths -- /src, and the toolchain's own
-# location, which differs between the images -- out of the binaries.
+# The flags must be the release tarballs', releaseBuildFlags in magefile.go, so
+# that both hold the same binaries; `mage dev:check` compares them. -trimpath
+# keeps the builder's paths -- /src, and the toolchain's own location, which
+# differs between the images -- out of the binaries.
 RUN go build -trimpath -ldflags="-s -w" -o /vx-cadno     ./cmd/vx-cadno/ && \
     go build -trimpath -ldflags="-s -w" -o /vx-cadno-ctl ./cmd/vx-cadno-ctl/
 
