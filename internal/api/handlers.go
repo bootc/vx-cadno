@@ -1664,7 +1664,7 @@ func (s *Server) handleGetStatuses(w http.ResponseWriter, r *http.Request) {
 						state = storage.CertStateRevoked
 					}
 					slog.Warn("statuses: stored certificate does not match the index record's serial; "+
-						"answering from the stored certificate",
+						"answering from the stored certificate; a renewal that could not store its certificate leaves this, and it then needs no action",
 						"subject", rec.Subject, "index_serial", rec.Serial)
 				}
 				resp = certStatusFromCert(rec.Subject, certPEM, state, s.timeFormat(), s.SerialNumberFormat, s.StatusFingerprintAlgorithms)

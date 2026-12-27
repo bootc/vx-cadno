@@ -295,7 +295,7 @@ func (c *CA) backfillCertProjection(ctx context.Context, rec storage.CertRecord)
 		return false
 	}
 	if recSerial.Cmp(cert.SerialNumber) != 0 {
-		slog.Warn("Certificate index repair: stored certificate serial does not match index record, leaving the record as it is",
+		slog.Warn("Certificate index repair: stored certificate serial does not match index record, leaving the record as it is; a renewal that could not store its certificate leaves this, and it then needs no action",
 			"subject", rec.Subject, "index_serial", rec.Serial, "cert_serial", serialHexStr(cert.SerialNumber))
 		return false
 	}

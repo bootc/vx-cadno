@@ -3869,7 +3869,7 @@ log record, whatever it says.
 
 | `event` | Written by (`role`) | Attributes | What happened |
 | --- | --- | --- | --- |
-| `certificate.auth_grant_issued` | `generate`, `frontend`, `single-process` | `subject`; `grant`, such as `pp_cli_auth=true`; and on a renewal, `renewal`: `same key` or `re-key` | A certificate was issued carrying a Puppet authorisation extension: a vx-cadno administrator credential minted by [`vx-cadno generate --pp-cli-auth`](operator-cli.md#administrator-credentials), or one a renewal carried forward. One record per grant |
+| `certificate.auth_grant_issued` | `generate`, `frontend`, `single-process` | `subject`; `grant`, such as `pp_cli_auth=true`; and on a renewal, `renewal`: `same key` or `re-key` | A certificate was issued carrying a Puppet authorisation extension: a vx-cadno administrator credential minted by [`vx-cadno generate --pp-cli-auth`](operator-cli.md#administrator-credentials), or one a renewal carried forward. One record per grant. It is also written when the certificate was signed and recorded in the inventory but could not be stored. The command or request then fails, nobody receives the certificate, and the error, in the command's output or in the log, names its serial, which can be revoked |
 | `signer.request_refused` | `signer` | `error` | The isolated signer refused to sign a request for a signature vx-cadno never makes. The frontend never builds one, so it means a frontend that is broken or no longer ours: see [process isolation](ca-key-security.md#process-isolation) |
 
 ```text

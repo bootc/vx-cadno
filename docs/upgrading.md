@@ -512,10 +512,10 @@ now writes the inventory entry first, as OpenVox Server does.
   - On the `filesystem` backend neither shows it. Compare the serials of the
     certificates in `signed/` with `inventory.txt` instead.
 - **To repair one, import the stored certificate again.** This adds the missing
-  entry and revokes nothing:
+  entry and revokes nothing. The port is 8141 on a `.deb` or `.rpm` install:
 
   ```bash
-  curl --cacert ca.pem -o node.pem \
+  curl -fsS --cacert ca.pem -o node.pem \
     https://vx-cadno.example.com:8140/puppet-ca/v1/certificate/node1.example.com
   vx-cadno-ctl import-cert --certname node1.example.com --cert-file node.pem
   ```
@@ -525,15 +525,18 @@ now writes the inventory entry first, as OpenVox Server does.
 - **A failure can now leave the opposite.** If the entry is written and the
   certificate cannot be stored, the inventory lists a serial that nobody
   received. The log names it. It needs no action, and the next attempt issues a
-  new certificate.
+  new certificate. Until then, on every backend except `filesystem`, vx-cadno
+  warns after a failed renewal that the stored certificate does not match the
+  index record: at each start, and whenever certificates are listed.
 - **A request whose client disconnects can still complete.** Once the
   certificate is signed, vx-cadno finishes issuing it, so check the name's
   status before you send the request again. For `POST /generate/{subject}`, see
   [server-side key generation](api.md#server-side-key-generation).
 - **Issuing takes one more small write** on every backend except `filesystem`,
   which adds the details `vx-cadno-ctl list` shows once the certificate is
-  stored. On etcd and Redis it takes two short reads as well. If it fails, the certificate is still issued, vx-cadno logs a warning,
-  and `list` reads the certificate itself until the next start.
+  stored. If the write fails, the certificate is still issued, vx-cadno logs a
+  warning, and `list` reads the certificate itself until the next start. On etcd
+  and Redis the write takes two short reads as well.
 
 ### Outbound requests
 
