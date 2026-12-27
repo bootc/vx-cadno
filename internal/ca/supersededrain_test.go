@@ -50,9 +50,9 @@ import (
 // the defect review round 2 found here, where deferred entries were named in
 // the log line and then dropped from the write-back. A scenario spec caught
 // that one after the fact; this one states the invariant it violated.
-// recordSuperseded is what makes the stored form canonical. Its two callers
-// disagree: AutoRenew passes serialHexStr of the presented certificate, already
-// canonical, while Renew passes LatestSerialForSubject, whose form depends on
+// recordSuperseded is what makes the stored form canonical. Its callers
+// disagree: most pass serialHexStr of a certificate, already canonical, while a
+// renewal with a CSR can also pass LatestSerialForSubject, whose form depends on
 // the backend: a structured backend returns the row's text as stored, which
 // nothing guarantees is canonical. Only a white-box call can feed it a
 // genuinely non-canonical value: a spec driving Renew against a fresh store

@@ -503,7 +503,16 @@ type InventoryStore interface {
 	// stored head untouched. Only rec's canonical InventoryEntry fields feed
 	// the chain; the projection/state columns are stored uncovered (see
 	// CertRecord).
+	//
+	// An error other than a duplicate serial does not say that nothing was
+	// written; see appendAndConfirm.
 	AppendEntry(ctx context.Context, rec CertRecord, newHead func(prev []byte) []byte) error
+
+	// RecordBySerial returns the entry stored under exactly this serial, from
+	// the index AppendEntry refuses duplicates by. Wraps fs.ErrNotExist when
+	// there is none, and ErrDuplicateSerial when more than one entry has it,
+	// which only a legacy inventory can.
+	RecordBySerial(ctx context.Context, serial string) (CertRecord, error)
 
 	// Entries returns every entry in issuance order, for the unverified lookups
 	// (SerialExists, SubjectForSerial) and for computing a head to write. A
@@ -556,6 +565,11 @@ type InventoryStore interface {
 	// non-nil error: callers drive CRL entry removal and blob cleanup from
 	// it, and an entry that was durably removed but not returned can never be
 	// rediscovered. An empty slice with a nil error means nothing matched.
+	//
+	// The one exception is a removal whose reply was lost: the entries are then
+	// missing from the slice, with an error or, from redis, without one. A
+	// caller that asked for entries it was not given back checks with
+	// StorageService.Unlisted.
 	PruneEntries(ctx context.Context, keep func(InventoryEntry) bool, advanceHead func(prev []byte, e InventoryEntry) []byte) ([]InventoryEntry, error)
 }
 

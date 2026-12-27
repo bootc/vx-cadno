@@ -287,6 +287,21 @@ func (b *SQLBackend) appendEntryOnce(ctx context.Context, rec CertRecord, newHea
 	})
 }
 
+// RecordBySerial returns the row whose serial is exactly serial.
+func (b *SQLBackend) RecordBySerial(ctx context.Context, serial string) (CertRecord, error) {
+	ctx, cancel := b.callCtx(ctx)
+	defer cancel()
+
+	var row sqlInventoryRow
+	if err := b.db.NewSelect().Model(&row).Where("serial = ?", serial).Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return CertRecord{}, &fs.PathError{Op: "record-by-serial", Path: serial, Err: fs.ErrNotExist}
+		}
+		return CertRecord{}, err
+	}
+	return row.record(), nil
+}
+
 // Entries returns every inventory entry in issuance order.
 func (b *SQLBackend) Entries(ctx context.Context) ([]InventoryEntry, error) {
 	ctx, cancel := b.callCtx(ctx)
@@ -411,7 +426,8 @@ func (b *SQLBackend) EntriesForSubject(ctx context.Context, subject string) ([]I
 // PruneEntries removes the rows for which keep returns false and rewrites the
 // integrity head over the survivors in a single transaction, so a concurrent
 // reader on another replica never observes the rows and the chained head out of
-// sync, and a returned error always means nothing was removed. Survivors keep
+// sync, and a returned error means nothing was removed, unless the reply to the
+// commit was lost (see the interface contract). Survivors keep
 // their original ids (and thus issuance order); only the dropped rows are
 // deleted. The presence-marker row is locked first so this serialises with
 // AppendEntry across replicas, exactly as appends do.

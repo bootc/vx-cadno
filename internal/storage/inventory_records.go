@@ -65,6 +65,10 @@ var errUndecomposedInventory = errors.New("the inventory is still a single blob,
 	"reads only the per-entry format; start the store once on v1.0.0-alpha1, which " +
 	"converts it, then start this version")
 
+// errAppendContention is an append that lost to another writer on every attempt
+// it is allowed. Each was refused by the server, so nothing was written.
+var errAppendContention = errors.New("inventory append failed: too many concurrent writers")
+
 // inventoryRecordJSON is the stored JSON form of a CertRecord. The field set
 // is spelled out (rather than marshalling CertRecord directly) so the wire
 // format is explicit and stable against refactors of the in-memory structs.

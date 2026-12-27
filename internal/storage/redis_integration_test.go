@@ -597,3 +597,10 @@ var _ = Describe("RedisIntegrationSubjectBlobLifecycle", func() {
 		subjectBlobLifecycle(newIntegrationBackend("subject-blobs"))
 	})
 })
+
+var _ = Describe("RedisIntegrationLostReplies", func() {
+	itSettlesLostReplies(func() lossyStore {
+		direct := newIntegrationBackend("lost-replies")
+		return lossyRedis(redisAddrFromEnv(), direct.client, direct.prefix)
+	})
+})

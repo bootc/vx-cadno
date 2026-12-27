@@ -982,6 +982,10 @@ func (atomicCapBackend) Entries(context.Context) ([]storage.InventoryEntry, erro
 func (atomicCapBackend) EntriesWithHead(context.Context) ([]storage.InventoryEntry, []byte, bool, error) {
 	return nil, nil, false, nil
 }
+func (atomicCapBackend) RecordBySerial(context.Context, string) (storage.CertRecord, error) {
+	return storage.CertRecord{}, nil
+}
+
 func (atomicCapBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
 }

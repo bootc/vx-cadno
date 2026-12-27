@@ -1696,6 +1696,15 @@ batches, or in the filesystem backend's integrity update after the inventory is
 rewritten. vx-cadno cleans those entries up, and the pass still reports the
 error.
 
+If the storage server's reply to a prune is lost, vx-cadno checks which entries
+are gone, cleans up after them and logs `the inventory prune removed entries
+without reporting them`. If that check fails too, the pass fails with `could not
+tell whether … expired inventory entries were removed`. Any that were removed
+then stay on the CRL for good, since no later pass can find them. The same can
+happen without that message when the server finishes a prune after vx-cadno
+stopped waiting for it. This is safe, as those certificates have expired, and it
+needs no action: it only makes the CRL a little larger.
+
 As a guide, on a local NVMe disk one step took about 1 second over a
 2-million-row filesystem inventory and about 3 seconds per million rows on
 SQLite. Slower storage lowers the ceiling in proportion. Turning the cleanup on

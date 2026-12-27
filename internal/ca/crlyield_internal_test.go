@@ -70,6 +70,15 @@ type sweepStore struct {
 	// until its context ends, returning what it removed with ctx's error: a
 	// batched prune (etcd) that ran out of time part-way.
 	stallPrune bool
+	// stallPruneSilently makes a stalled prune return nothing but the error,
+	// as one does whose commit was made and got no reply.
+	stallPruneSilently bool
+	// stallPruneSpares is a serial that a stalled prune leaves in place, as one
+	// does that ran out of time between two batches.
+	stallPruneSpares string
+	// stallEntries makes every read of the inventory's entries hold on until
+	// its context ends.
+	stallEntries bool
 	// stalled is closed when that prune starts holding on.
 	stalled chan struct{}
 	// pruneBudget is how long the stalled prune's context had left when it
@@ -187,7 +196,10 @@ func (s *sweepStore) PruneEntries(ctx context.Context, keep func(storage.Invento
 			return nil, err
 		}
 	}
-	removed, err := s.SQLBackend.PruneEntries(ctx, keep, advanceHead)
+	removed, err := s.SQLBackend.PruneEntries(ctx, func(e storage.InventoryEntry) bool {
+		kept := keep(e)
+		return kept || s.stallPruneSpares != "" && e.Serial == s.stallPruneSpares
+	}, advanceHead)
 	s.mu.Lock()
 	stall := s.stallPrune
 	s.stallPrune = false
@@ -202,7 +214,21 @@ func (s *sweepStore) PruneEntries(ctx context.Context, keep func(storage.Invento
 	}
 	close(s.stalled)
 	<-ctx.Done()
+	if s.stallPruneSilently {
+		return nil, ctx.Err()
+	}
 	return removed, ctx.Err()
+}
+
+func (s *sweepStore) Entries(ctx context.Context) ([]storage.InventoryEntry, error) {
+	s.mu.Lock()
+	stall := s.stallEntries
+	s.mu.Unlock()
+	if stall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.SQLBackend.Entries(ctx)
 }
 
 func (s *sweepStore) Get(ctx context.Context, key string) ([]byte, error) {
@@ -396,6 +422,44 @@ var _ = Describe("Background sweeps on the CRL lock (#347)", func() {
 			"the CRL entry must be dropped in what is left of the step")
 		Expect(store.HasCert(ctx, "old.test")).To(BeFalse(),
 			"the stored certificate must be deleted in what is left of the step")
+	})
+
+	// Finding out what a prune removed needs time of its own, and the prune can
+	// have used all of its share waiting for the reply (#906).
+	It("cleans up after a prune that used up its share without saying what it removed", func() {
+		myCA.sweep = sweepTuning{stepBudget: time.Second, stepPause: 10 * time.Millisecond}
+		serial := seedExpired("old.test", 0xEE07)
+		backed.mu.Lock()
+		backed.stallPrune, backed.stallPruneSilently = true, true
+		backed.mu.Unlock()
+
+		Expect(myCA.CleanupExpiredCerts(ctx, 0)).To(Equal(1))
+		Expect(inInventory("old.test")).To(BeFalse())
+		Expect(revoked(serial)).To(BeFalse(), "the CRL entry must be dropped in what is left of the step")
+		Expect(store.HasCert(ctx, "old.test")).To(BeFalse())
+	})
+
+	// The entries a partial prune did report are known to be gone, and looking
+	// for the rest must not take the time that cleaning up after them needs.
+	It("cleans up after what a partial prune reported even when it cannot find out about the rest", func() {
+		myCA.sweep = sweepTuning{stepBudget: 2 * time.Second, stepPause: 10 * time.Millisecond}
+		gone := seedExpired("gone.test", 0xEE08)
+		left := seedExpired("left.test", 0xEE09)
+		backed.mu.Lock()
+		backed.stallPrune, backed.stallEntries = true, true
+		backed.stallPruneSpares = left.Text(16)
+		backed.mu.Unlock()
+
+		removed, err := myCA.CleanupExpiredCerts(ctx, 0)
+		Expect(err).To(MatchError(ContainSubstring("could not tell whether 1 expired inventory entries were removed")))
+		Expect(removed).To(Equal(1))
+		Expect(inInventory("gone.test")).To(BeFalse())
+		Expect(revoked(gone)).To(BeFalse(), "the CRL entry must be dropped in what is left of the step")
+		Expect(store.HasCert(ctx, "gone.test")).To(BeFalse(),
+			"the stored certificate must be deleted in what is left of the step")
+		Expect(inInventory("left.test")).To(BeTrue())
+		Expect(revoked(left)).To(BeTrue())
+		Expect(store.HasCert(ctx, "left.test")).To(BeTrue())
 	})
 
 	// A prune reads the whole inventory however few entries the step takes,

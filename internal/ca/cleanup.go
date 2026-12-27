@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/voxpupuli/vx-cadno/internal/storage"
@@ -46,9 +47,10 @@ import (
 // running this at once share a large backlog step by step without pruning any
 // entry twice. The inventory rewrite keeps entries and integrity head
 // consistent at every observable point, but on backends that prune in batches
-// (etcd) it may partially complete on error; the entries PruneInventory returns
-// are always exactly the ones removed, so the CRL/blob cleanup below runs even
-// when the prune itself reports an error. An entry that cannot be time-parsed
+// (etcd) it may partially complete on error. PruneInventory returns the entries
+// it knows were removed even then, and withUnreported finds the ones whose
+// removal went unreported, so the CRL/blob cleanup below runs for both even when
+// the prune itself reports an error. An entry that cannot be time-parsed
 // is conservatively kept, never dropped.
 //
 // It works in steps of at most sweepStepEntries certificates, each a separate
@@ -129,6 +131,7 @@ func (c *CA) cleanupExpiredStep(parent context.Context, cutoff time.Time,
 		// already stand at the cap on the retry, keep every entry, and end the
 		// pass with nothing removed; a set picks the same entries again.
 		selected := make(map[string]bool, limit)
+		var asked []storage.InventoryEntry
 		dropped, pruneErr := c.Storage.PruneInventory(pruneCtx, func(e storage.InventoryEntry) bool {
 			notAfter, perr := time.Parse(storage.InventoryTimeFormat, e.NotAfter)
 			if perr != nil {
@@ -150,8 +153,10 @@ func (c *CA) cleanupExpiredStep(parent context.Context, cutoff time.Time,
 				return true
 			}
 			selected[e.Serial] = true
+			asked = append(asked, e)
 			return false
 		})
+		dropped, pruneErr = c.withUnreported(ctx, asked, dropped, pruneErr)
 		if len(dropped) == 0 {
 			// A prune that ran out of its share and removed nothing will do so
 			// on every later pass too: it reads and verifies the whole
@@ -200,6 +205,48 @@ func (c *CA) cleanupExpiredStep(parent context.Context, cutoff time.Time,
 		return errors.Join(pruneErr, crlErr)
 	})
 	return removed, more, err
+}
+
+// withUnreported adds to dropped the entries of asked that a prune removed
+// without saying so, because the storage server's reply was lost (#906). Nothing
+// would find them again, and their serials would stay on the CRL for good. It
+// takes the prune's error and returns what is left of it: nil once every entry
+// asked for is accounted for that way.
+//
+// ctx is the step's context, not the prune's: the prune may have failed by using
+// up its share. This takes a share of what is left in turn, because it reads the
+// whole inventory, and the cleanup that follows has to run for the entries that
+// are known to be gone.
+//
+// It asks once, so it misses a prune that the server is still working on when it
+// asks. Those serials then stay on the CRL, which is safe and costs only their
+// entries' space. Pruning again would wait behind the first attempt, as
+// appendAndConfirm does, but would do that much more work under the CRL lock just
+// when storage is slow.
+func (c *CA) withUnreported(ctx context.Context, asked, dropped []storage.InventoryEntry,
+	pruneErr error) ([]storage.InventoryEntry, error) {
+	unreported := slices.DeleteFunc(asked, func(e storage.InventoryEntry) bool {
+		return slices.Contains(dropped, e)
+	})
+	if len(unreported) == 0 {
+		return dropped, pruneErr
+	}
+	checkCtx, cancel := shareOfStep(ctx)
+	defer cancel()
+	gone, err := c.Storage.Unlisted(checkCtx, unreported)
+	if err != nil {
+		return dropped, errors.Join(pruneErr, fmt.Errorf("could not tell whether %d expired inventory entries "+
+			"were removed; the serials of any that were stay on the CRL: %w", len(unreported), err))
+	}
+	if len(gone) == 0 {
+		return dropped, pruneErr
+	}
+	slog.Warn("Cleanup: the inventory prune removed entries without reporting them",
+		"entries", len(gone), "error", pruneErr)
+	if len(gone) == len(unreported) {
+		pruneErr = nil
+	}
+	return append(dropped, gone...), pruneErr
 }
 
 // dropCRLEntriesLocked re-signs the CRL with every revocation entry whose serial

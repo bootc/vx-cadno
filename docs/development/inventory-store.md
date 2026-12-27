@@ -102,8 +102,14 @@ type InventoryStore interface {
     // the inventory is empty); the backend MUST invoke it inside the same
     // transaction/lock that serialises appends so the chain cannot fork under
     // concurrent appenders. rec is a CertRecord (see "The certificate index"
-    // below); only its canonical InventoryEntry fields feed the chain.
+    // below); only its canonical InventoryEntry fields feed the chain. An
+    // error other than a duplicate serial does not say nothing was written.
     AppendEntry(ctx context.Context, rec CertRecord, newHead func(prev []byte) []byte) error
+
+    // RecordBySerial returns the entry stored under exactly this serial, from
+    // the index AppendEntry refuses duplicates by, wrapping fs.ErrNotExist when
+    // there is none and ErrDuplicateSerial when a legacy inventory has several.
+    RecordBySerial(ctx context.Context, serial string) (CertRecord, error)
 
     // Entries returns every entry in issuance order, for the unverified
     // lookups (SerialExists, SubjectForSerial) and for computing a head to
@@ -134,7 +140,8 @@ type InventoryStore interface {
     // never be observable out of sync, but a prune may commit in several
     // transactions, be bounded per call, and partially complete — whatever
     // happens, the returned slice contains every entry actually removed,
-    // even alongside an error. See backend.go for the full contract.
+    // even alongside an error, unless the server's reply was lost. See
+    // backend.go for the full contract.
     PruneEntries(ctx context.Context, keep func(InventoryEntry) bool, advanceHead func(prev []byte, e InventoryEntry) []byte) ([]InventoryEntry, error)
 }
 ```
@@ -143,6 +150,19 @@ type InventoryStore interface {
 
 - **`AppendInventory`** → structured: build the `newHead` closure and call
   `AppendEntry`; blob: today's `AppendLine` + whole-blob HMAC recompute.
+  - A structured append that fails is tried once more, inside the caller's
+    deadline, because the server may have made the change and the reply been
+    lost. A duplicate serial on the second attempt is success if the entry
+    listed has the same subject, dates and, where both have one, fingerprint.
+    It appends again rather than reading because the first attempt can still be
+    running on the server.
+  - When the second attempt fails too, the error says that the outcome is not
+    known, and the caller treats the certificate as not issued.
+- **`PruneInventory`** → its caller checks with `Unlisted` for any entry it asked
+  to have removed and was not told about, for the same reason. The expiry
+  cleanup would otherwise leave those serials on the CRL for good. It asks once,
+  so it still does for a prune that the server is working on at that moment;
+  pruning again would close that gap, for more work under the `crl` lock.
 - **`LatestSerialForSubject`** (new) → structured: backend query; blob: scan the
   bytes from `ReadInventory` (the logic moved out of `ca.findSerialForSubject`).
 - **`EntriesForSubject`** → structured: backend query on SQL, a full read

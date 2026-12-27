@@ -44,8 +44,10 @@ Rules that keep the decomposed structure coherent:
     `RebuildInventoryHMAC`, which a migration runs afterwards.
   - Because a batched prune can partially complete, `PruneEntries` returns every
     entry actually removed — accumulated across batches and retries, even
-    alongside an error — so `CleanupExpiredCerts` can always finish the CRL and
-    blob cleanup for what was deleted (see the contract in `backend.go`).
+    alongside an error — so `CleanupExpiredCerts` can finish the CRL and blob
+    cleanup for what was deleted (see the contract in `backend.go`). The
+    exception is a batch whose reply was lost, which `CleanupExpiredCerts` looks
+    for with `StorageService.Unlisted`.
   - Prune batches run newest-first, which keeps the intermediate heads cheap
     (each is a cached prefix fold over the untouched older entries resumed
     across the survivor tail).
@@ -137,14 +139,21 @@ Rules that keep the decomposed structure coherent:
     interleave and leave a stored head that does not match the entries, which
     would fail the next verifying read with `ErrInventoryTampered`
     ([#204](https://github.com/voxpupuli/vx-cadno/issues/204)).
+  - The client sends a script again by itself when the connection drops before
+    the reply, and the second run finds the serial the first one wrote.
+    `AppendEntry` therefore reads whether the serial is listed before it runs the
+    script. If it was not, a duplicate is checked against the entry listed, which
+    is either this append's own or another replica's.
 - **Bulk rewrites are bounded, not batched-for-consistency.** A prune commits
   its whole removal in one script, so `PruneEntries` here only ever reports a
-  completed removal — the strongest form of a contract etcd satisfies more
-  weakly. What is bounded is *size*: a script blocks the single-threaded server
-  for its duration, so one prune call removes at most 5000 entries (oldest
-  first) and an import is split into scripts of 512 records. Deferred prune
-  matches stay present and consistent for later calls, and the server logs what
-  it deferred.
+  completed removal, where etcd can report part of one. It can also report
+  nothing for a removal that was made, without an error: a script sent again
+  after a lost reply finds the entries gone. `CleanupExpiredCerts` looks for
+  those with `StorageService.Unlisted`. What is bounded is *size*: a script
+  blocks the single-threaded server for its duration, so one prune call removes
+  at most 5000 entries (oldest first) and an import is split into scripts of 512
+  records. Deferred prune matches stay present and consistent for later calls,
+  and the server logs what it deferred.
 - **A pre-alpha inventory blob is refused, and ambiguous serials are still
   read**, on exactly the same terms as etcd, with `inventory:data` as the
   marker.

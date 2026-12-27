@@ -397,6 +397,8 @@ Requires a valid CA-signed client certificate. The new certificate is issued imm
 
 "Retired" means revoked before the response is returned, unless [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) grants an overlap window. In that case the replaced serial is recorded and a sweep revokes it once the window elapses. Both certificates therefore verify for the length of the window, on this path including the replaced private key.
 
+A renewal with a CSR retires the certificate presented and, when that is another one, the newest certificate the inventory lists for the name. The two differ when an earlier renewal was recorded but its certificate never reached the agent, which then renews again with the one it still has. A renewal with an empty body retires only the certificate presented, and only while `revoke_on_auto_renew` is on.
+
 - **CSR body (re-key):** the CSR Common Name must match the authenticated client CN, so an agent can only renew its own certificate, not another's. Issues a certificate for the new key in the CSR. The key is the **only** thing taken from the CSR: any other subject attributes, SANs or extensions it carries are ignored, not refused.
 - **Empty body (wire-compatible auto-renewal):** matches the request real OpenVox and Puppet agents send by default (`hostcert_renewal_interval`, and the `puppet ssl renew_cert` CLI action). Identity and key possession come solely from the mTLS-presented client certificate, and the same public key is reissued with a fresh serial and validity.
 
@@ -426,7 +428,7 @@ It is also asked *again* once the per-subject lock is held, immediately before t
 
 The re-read is best-effort in one direction: if the storage read itself fails, the check falls back to the CRL already in memory rather than refusing every renewal in the fleet over a storage blip. A renewal in that window is then bounded by the same propagation window as everything else, not by the stronger guarantee above. `vx_cadno_crl_sync_failures_total` counts those failures (see [metrics](metrics.md#crl)). See also [Revocation across replicas](configuration.md#revocation-across-replicas).
 
-`revoke_on_auto_renew` (env `VX_CADNO_REVOKE_ON_AUTO_RENEW`, default `true`) controls whether the certificate replaced by an auto-renewal (empty body) is revoked, and likewise for an operator's empty-body [`POST /renew/{subject}`](#renewal-by-an-operator). The default keeps only the newest serial per subject valid. Set to `false` to match OpenVox Server's own (Clojure) CA exactly, which leaves the replaced certificate valid for the same key until it naturally expires. This setting does not affect the CSR-body (re-key) path, which always retires the certificate it replaces. It decides *whether*, not *when*: [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) decides how long the replaced certificate stays valid first, on both paths, and with `revoke_on_auto_renew: false` the auto-renewal path records nothing at all rather than deferring anything.
+`revoke_on_auto_renew` (env `VX_CADNO_REVOKE_ON_AUTO_RENEW`, default `true`) controls whether the certificate replaced by an auto-renewal (empty body) is revoked, and likewise for an operator's empty-body [`POST /renew/{subject}`](#renewal-by-an-operator). The default keeps only the newest serial per subject valid. Set to `false` to match OpenVox Server's own (Clojure) CA exactly, which leaves the replaced certificate valid for the same key until it naturally expires. This setting does not affect the CSR-body (re-key) path, which always retires what it replaces. It decides *whether*, not *when*: [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) decides how long the replaced certificate stays valid first, on both paths, and with `revoke_on_auto_renew: false` the auto-renewal path records nothing at all rather than deferring anything.
 
 > **CRL growth:** with the default `true`, every auto-renewal appends the retired serial to the CRL, and the entry stays there until the certificate expires. Entries are only pruned by the expired-certificate cleanup job, which is off by default. Enable `enable_expired_cert_cleanup` to bound CRL size on a busy deployment, and watch `vx_cadno_crl_revoked_certificates` to keep an eye on it.
 >
@@ -464,7 +466,7 @@ It behaves as [`POST /certificate_renewal`](#certificate-renewal) would if the s
 - **Empty body:** the stored certificate's own public key is reissued with a fresh serial and validity. That needs no private key, so it works for a certificate whose key the operator does not hold.
 - **CSR body (re-key):** the CSR's key is certified instead. Its Common Name must be `{subject}`, and the key is the only thing taken from it.
 
-Either way the new certificate recreates the stored one exactly as an agent renewal does: same subject, every extension carried forward, nothing added. The certificate it replaces is retired as the matching agent path retires it: always on a re-key, and on an empty body only while `revoke_on_auto_renew` is on. [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) decides whether that is at once or after the overlap window, so both certificates verify while whatever holds the old one picks up the new.
+Either way the new certificate recreates the stored one exactly as an agent renewal does: same subject, every extension carried forward, nothing added. The certificate it replaces is retired as the matching agent path retires it: always on a re-key, together with the newest certificate listed for the name when that is another one, and on an empty body only while `revoke_on_auto_renew` is on. [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) decides whether that is at once or after the overlap window, so both certificates verify while whatever holds the old one picks up the new.
 
 | Status | When |
 | --- | --- |
@@ -606,6 +608,12 @@ Conflict handling, in priority order:
 1. If the exact same certificate (same serial, byte-identical) is already the tracked certificate for the subject, the request succeeds as a no-op (`"imported": false` in the response).
 2. Otherwise, if the certificate's serial number is already tracked anywhere in the inventory (under this subject or another), the request is rejected with `409 Conflict`.
 3. Otherwise, if the subject already has an active (non-revoked) certificate, the request is rejected with `409 Conflict`. If the subject's existing certificate is revoked, it is evicted and the import proceeds.
+
+If an import fails because storage did not answer, its serial may have been recorded all the same. The log entry for the failure then says `whether it was recorded is not known`. vx-cadno tries to delete the certificate it had stored, but that can fail for the same reason, and is then logged as `Failed to roll back cert after inventory write failure`. Trying again shows what was left:
+
+- **`"imported": true`:** nothing was left, and the certificate is now imported.
+- **`409 Conflict` under rule 2:** the serial was recorded and the certificate was deleted. The import cannot be completed, and no certificate is stored for the subject. The certificate itself is still valid: an agent that holds it can renew it, which stores the new one, and it can be revoked as usual, by subject or by serial.
+- **`"imported": false`:** the certificate is still stored, but its serial may be missing from the inventory. If it is, and the name had no certificate before, `vx-cadno-ctl list --all` makes vx-cadno log `statuses: stored certificate has no index row` with the subject, on every backend except `filesystem`.
 
 Invalid certificates are rejected with `400 Bad Request`:
 
