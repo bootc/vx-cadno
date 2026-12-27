@@ -357,8 +357,8 @@ type CA struct {
 	// entry for a serial. Protected by mu.
 	ocspCache map[ocspCacheKey]ocspCacheEntry
 	cachedCRL *x509.RevocationList // in-memory CRL for auth checks; protected by mu
-	// saveBackoff rate-limits managed-certificate passes whose store keeps
-	// refusing writes -- see skipForSaveBackoff.
+	// saveBackoff rate-limits managed-certificate passes whose certificate
+	// cannot be stored -- see skipForSaveBackoff.
 	saveBackoff managedSaveBackoff
 	// reconcileState records whether each managed certificate's latest pass
 	// failed -- see ManagedReconcileFailing.

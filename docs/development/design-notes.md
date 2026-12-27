@@ -243,6 +243,11 @@ each stays on the CRL until its certificate's `NotAfter`. For an entry with no
 `ttl` that is `leaf_validity_days` ahead, or five years where that is unset, and
 never past the CA certificate's own expiry.
 
+A certificate that vx-cadno cannot store itself counts too. Its inventory entry
+is already written by then
+([#921](https://github.com/voxpupuli/vx-cadno/issues/921)), and revoking the name
+later puts every such entry on the CRL.
+
 ## Export timestamp gauges not published at zero
 
 Explains [the Kubernetes export metrics](../metrics.md#kubernetes-export).

@@ -944,16 +944,18 @@ signed.
 
 It is a gauge of the latest outcome rather than a count of failures because of
 what happens after the first one. That failure starts no backoff, so the next
-pass retries. From the second consecutive failed store write, vx-cadno withholds
-the entry's passes (15m, then 30m, doubling to a cap of 24h, cleared outright by
-any successful write). A counter would therefore rise once and then sit flat for
+pass retries. From the second consecutive failed store write, in the entry's own
+store or in vx-cadno's when it stores the certificate, vx-cadno withholds the
+entry's passes (15m, then 30m, doubling to a cap of 24h, cleared outright by any
+successful write). A counter would therefore rise once and then sit flat for
 up to a day while the entry was still broken. A withheld pass leaves the gauge
 at `1`.
 
 Any other failure (a read, a lock, a signature) is retried on every pass, so for
-those the gauge clears as soon as a pass succeeds. Each failed write leaves one
-revoked serial on the CRL until that certificate's `NotAfter` ([why vx-cadno
-backs off](development/design-notes.md#backoff-after-failed-store-writes)).
+those the gauge clears as soon as a pass succeeds. Each failed write to the
+entry's own store leaves one revoked serial on the CRL until that certificate's
+`NotAfter`, and each failed write to vx-cadno's leaves one inventory entry ([why
+vx-cadno backs off](development/design-notes.md#backoff-after-failed-store-writes)).
 
 ```promql
 vx_cadno_managed_certificate_reconcile_failing == 1
