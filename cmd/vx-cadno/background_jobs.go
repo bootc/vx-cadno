@@ -181,7 +181,8 @@ func backgroundJobs(cfg *serverConfig, myCA *ca.CA) []backgroundJob {
 	}
 
 	// Prunes certificates that expired more than the retention grace period ago
-	// from the inventory and the CRL. Opt-in; safe on every replica.
+	// from the inventory and the CRL. Opt-in. It can run on every replica, with
+	// one gap: see #913 in docs/development/locking/known-gaps.md.
 	if cfg.EnableExpiredCertCleanup {
 		interval, retention := cfg.expiredCertCleanupInterval(), cfg.expiredCertRetention()
 		jobs = append(jobs, backgroundJob{jobCertCleanup, func(ctx context.Context) {
