@@ -184,8 +184,9 @@ the database is created. That is the same precondition the sidecars need, for
 the same reason.
 
 The directory holding the database is yours, and `vx-cadno` never changes its
-mode. Anything that copies the database (a backup, a volume snapshot, a restored
-tarball) has to preserve the modes, sidecars included.
+mode. Anything that copies the files with vx-cadno stopped, such as a volume
+snapshot, has to preserve the modes, sidecars included. For a backup, use
+[`sqlite3 .backup`](../backup-and-restore.md#sqlite) instead of copying the files.
 
 `vx-cadno-ctl setup` and `import` work on the local filesystem only: bootstrap
 or import against a scratch filesystem cadir, then copy it into the database

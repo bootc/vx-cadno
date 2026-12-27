@@ -536,7 +536,7 @@ Copying a store to another backend with `vx-cadno-ctl migrate`. See
 
 Use `filesystem` for single-node installs or migrating from an OpenVox or
 Puppet Server CA. Use `sqlite` for a single-node install that prefers one database file
-over a cadir tree (e.g. simpler backups). Use `postgres` or `mysql` when you
+over a cadir tree. Use `postgres` or `mysql` when you
 want multiple `vx-cadno` replicas backed by a database you already operate.
 Use `etcd` when you need multiple replicas and want the strongest cross-node
 guarantees. Use `redis` (or its alias `valkey`) when you already run Redis or

@@ -51,6 +51,9 @@ to recover one from the other.
   The archive below picks up everything under `/etc/vx-cadno`, so exclude the
   passphrase file, by the name yours has. If `VX_CADNO_KEY_PASSPHRASE` is set in
   `/etc/default/vx-cadno` or in a systemd drop-in, leave that file out too.
+- The [OpenBao login](#when-the-ca-key-is-in-openbao) can sign with the CA key. Treat
+  the `secret_id` or token file like the passphrase: the archive below leaves out the
+  usual names, so exclude yours if it differs.
 - A database dump carries the CA key over the network. Use the TLS options shown
   below. Without them, `pg_dump` and `mysqldump` do not check which server they have
   reached, and `redis-cli` does not encrypt.
@@ -93,6 +96,8 @@ sudo sh -c '
   tar -C / -czf "/var/backups/vx-cadno/files-$(date +%Y%m%d-%H%M%S).tar.gz" \
     --exclude="ca.db*" \
     --exclude="etc/vx-cadno/key-passphrase" \
+    --exclude="etc/vx-cadno/openbao-secret-id" \
+    --exclude="etc/vx-cadno/openbao-token" \
     etc/vx-cadno etc/default/vx-cadno etc/puppetlabs/puppet/ssl \
     "$(readlink -f /etc/puppetlabs/puppet/ssl/ca | cut -c2-)"
 '
@@ -362,12 +367,28 @@ matters:
 Redis prefix with nothing under it. Put the newest CRL into the copy first: do the
 `filesystem` part of [step 4](#4-put-the-newest-crl-in-place) with `CADIR` set to the
 copy, and make its two checks. An older CRL there would undo revocations without an
-error. Then run this, and skip the rest of step 4:
+error. If you set `ca_cert_file` or `ca_key_file`, read the note below first. Then run
+this, and skip the rest of step 4:
 
 ```bash
 sudo -u puppet vx-cadno-ctl migrate \
   --source-config /etc/vx-cadno/backup.yaml --dest-config /etc/vx-cadno/config.yaml
 ```
+
+With `ca_cert_file` or `ca_key_file` set, `migrate` also tries to write those files, and
+can fail before it has copied the rest. The files archive has already restored them, so
+leave them out. Work on a duplicate, so that your backup stays whole:
+
+```bash
+sudo cp -a /var/backups/vx-cadno-store /var/backups/vx-cadno-store.restore
+```
+
+Set that path as the `cadir` in `backup.yaml`, and put the newest CRL into it. After the
+checks, delete `ca_crt.pem` from the duplicate if you set `ca_cert_file`, and
+`ca_key.pem` if you set `ca_key_file`. Then run the command above. With `ca_cert_file`,
+it also needs `--force`, because `migrate` takes the restored certificate for an existing
+store. Make sure first that the database really is empty. Delete the duplicate
+afterwards.
 
 ### 4. Put the newest CRL in place
 
@@ -386,7 +407,10 @@ sudo openssl crl -in "$CADIR/ca_crl.pem" -noout -crlnumber
 
 Go on only if the first command prints `verify OK`, and a higher `crlNumber` than the
 second. Otherwise leave the restored CRL alone and look for another copy: a wrong or
-older one would make revoked certificates valid again. Then install it:
+older one would make revoked certificates valid again. If the CA certificate is not in
+the `cadir` because you set `ca_cert_file`, give that file to `-CAfile` instead.
+
+Then install it:
 
 ```bash
 sudo install -o puppet -g puppet -m 0644 /root/newest-crl.pem "$CADIR/ca_crl.pem"
@@ -412,7 +436,21 @@ sudo openssl crl -in "$SCRATCH/ca_crl.pem" -noout -crlnumber
 ```
 
 **Stop here** unless the first check prints `verify OK`, and a higher `crlNumber` than
-the second. If they pass, put the CRL into the copy, and the copy into the store:
+the second.
+
+If you set `ca_cert_file` or `ca_key_file`, delete that file from the copy now.
+Otherwise `migrate` tries to write it to the path you set, and where `puppet` cannot
+write there, it stops *before* it reaches the CRL:
+
+```bash
+sudo rm "$SCRATCH/ca_crt.pem"        # only with ca_cert_file
+sudo rm "$SCRATCH/ca_key.pem"        # only with ca_key_file
+```
+
+Do not take those settings out of `config.yaml` instead: `migrate` would then write the
+CA key into the database.
+
+Put the CRL into the copy, and the copy into the store:
 
 ```bash
 sudo install -o puppet -g puppet -m 0644 /root/newest-crl.pem "$SCRATCH/ca_crl.pem"
@@ -420,8 +458,9 @@ sudo -u puppet vx-cadno-ctl migrate --force \
   --source-config /etc/vx-cadno/scratch.yaml --dest-config /etc/vx-cadno/config.yaml
 ```
 
-When that has printed `Migration complete`, or if you stopped at the checks, delete the
-directory. It holds the CA key:
+It must print `Migration complete`. If it does not, the old CRL may still be in the store,
+so do not start vx-cadno. When it has, or if you stopped at the checks, delete the
+directory. It can hold the CA key:
 
 ```bash
 sudo rm -rf "$SCRATCH"
@@ -576,8 +615,14 @@ With [`ca_key_provider: openbao`](openbao-transit.md), the backups on this page 
   as it is. Without a snapshot, the key is
   [gone for good](openbao-transit.md#create-the-key), and every node needs a new
   certificate from a new CA certificate.
-- Back up the credential that vx-cadno logs in to OpenBao with, or be ready to
-  issue a new one.
+- **The login that vx-cadno uses can sign with the CA key**, for as long as it is
+  valid. Leave it out of the backup, and
+  [issue a new one](openbao-transit.md#bind-the-policy-to-an-approle-role) when you restore.
+- **If a backup with that login in it may have been read**, revoke the `secret_id` or
+  token in OpenBao at once, and any token that was issued with it. The key itself has
+  not leaked, but certificates may have been signed with it that vx-cadno has no record
+  of. If OpenBao keeps an audit log, look there for signatures that vx-cadno did not
+  make.
 
 ## If vx-cadno does not start after a restore
 
