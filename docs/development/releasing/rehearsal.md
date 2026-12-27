@@ -107,10 +107,11 @@ Worth checking specifically:
     the same commit and judge them from the installed state, on every pull
     request and every push to `main` — but not these.
   - The release workflow builds its packages again and publishes them without
-    installing them, and unlike the tarballs, which `verify-dist-artifact`
-    unpacks and executes, they have no check of their own.
+    installing them. Its *Compare with the published images* job unpacks each
+    one, but checks only that the two binaries are there and are the tarball's.
 
-  So this is the only time anyone looks inside the bytes that are published:
+  So this is the only time anyone looks at the rest of what a published package
+  holds, such as its unit and file modes:
 
   ```console
   $ dpkg-deb -c vx-cadno_*_amd64.deb
@@ -131,6 +132,10 @@ Worth checking specifically:
   $ rpm -qp --qf '%{VERSION}-%{RELEASE}\n' vx-cadno-*.x86_64.rpm
   ```
 
+- **The Release run's *Compare with the published images* job** ends with
+  `ok: both binaries are identical in all 5` artefacts, once for amd64 and once
+  for arm64. Nothing before a tag compares the binaries with published images
+  ([why it matters](../releasing.md#identical-binaries)).
 - Each tarball contains both `vx-cadno` and `vx-cadno-ctl`, and both
   report the rehearsal version (with commit metadata) via `--version`.
 - Each tarball also contains `vx-cadno.service`, and `tar tvzf` shows it as

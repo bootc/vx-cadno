@@ -259,6 +259,27 @@ The check that image builds see every tracked file and stamp the commit into the
 binaries. See
 [Image build context check](testing/container-guards.md#image-build-context-check).
 
+## Release binary comparison
+
+CI's *Same binaries as the images* jobs, part of the *Packages* legs below, check
+that the tarball, the deb, the rpm and every image hold the same two binaries
+([why](releasing.md#identical-binaries)). To run one locally, with Docker,
+`dpkg-deb`, `rpm2cpio` and `cpio`, on a host of the architecture named:
+
+```console
+$ mage build:distVariant linux_amd64
+$ mage build:distVariant linux_arm64
+$ mage build:packages
+$ docker build -f Dockerfile.distroless -t compare-distroless .
+$ docker build -f Dockerfile.alpine -t compare-alpine .
+$ test/release/compare-binaries.sh amd64 dist compare-distroless compare-alpine
+```
+
+Run it in a clean clone, not a worktree or a modified tree: Go stamps the state
+of the checkout into the binaries, and an image build cannot read a worktree's
+`.git`. CI only takes the passing branch; the failing ones are in
+`magefile_release_binaries_test.go`.
+
 ## Fixture image command contract
 
 The commands the fixture image must provide. See

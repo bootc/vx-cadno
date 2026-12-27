@@ -10901,6 +10901,10 @@ func (Dev) Check() error {
 	if err := verifyReleaseBuilds(); err != nil {
 		return err
 	}
+	fmt.Println("Checking CI and the release compare the binaries of every artefact...")
+	if err := verifyBinaryComparison(); err != nil {
+		return err
+	}
 	fmt.Println("Checking that every guard claiming dev:check is wired into it...")
 	if err := verifyDevCheckWiring(); err != nil {
 		return err
@@ -11761,6 +11765,9 @@ func symlinkAbove(dest, name string) (string, error) {
 // release go.mod names, which is the one the Release workflow's setup-go
 // installs. Otherwise the same source gives a different binary in each (#364).
 //
+// packages.yml and release.yml compare the binaries themselves, which catches
+// any cause. This names these two, and needs no build to do it.
+//
 // Wired into dev:check with its own banner.
 func verifyReleaseBuilds() error {
 	paths, err := filepath.Glob("Dockerfile.*")
@@ -11830,6 +11837,135 @@ func verifyReleaseBuildsIn(src []byte, toolchain string) error {
 	if !slices.Equal(built, distBinaries()) || strings.Count(dockerfile, "go build") != len(built) {
 		errs = append(errs, fmt.Errorf("found go build lines for %v, not one each for %v; if they were reshaped, "+
 			"teach verifyReleaseBuilds to find them", built, distBinaries()))
+	}
+	return errors.Join(errs...)
+}
+
+// compareBinariesScript compares a release's binaries across its artefacts.
+const compareBinariesScript = "test/release/compare-binaries.sh"
+
+// verifyBinaryComparison asserts that both workflows that compare a release's
+// binaries still do: packages.yml on every pull request, and release.yml
+// before it publishes. Neither fails for want of the comparison, so dropping
+// one, narrowing it, or letting it fail unheeded would show nowhere (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyBinaryComparison() error {
+	var srcs [2][]byte
+	for i, name := range []string{"packages.yml", "release.yml"} {
+		src, err := os.ReadFile(filepath.Join(".github", "workflows", name))
+		if err != nil {
+			return err
+		}
+		srcs[i] = src
+	}
+	return verifyBinaryComparisonIn(srcs[0], srcs[1], packagedDistVariants())
+}
+
+// releaseCompareLoopRE finds the architectures release.yml's comparison loops
+// over.
+var releaseCompareLoopRE = regexp.MustCompile(`(?m)^\s*for arch in ([^;\n]+); do$`)
+
+// compareImagesUses are what makes a comparison cover every published image:
+// the loop that lists one per Dockerfile, and handing the script the whole
+// list.
+var compareImagesUses = []string{"for dockerfile in Dockerfile.*; do", `"${images[@]}"`}
+
+// verifyBinaryComparisonIn is verifyBinaryComparison over caller-supplied
+// workflow contents and packaged variants.
+func verifyBinaryComparisonIn(pkgSrc, relSrc []byte, packaged []distVariantSpec) error {
+	const job = "compare"
+	var want []string
+	for _, v := range packaged {
+		goarch, err := variantGOARCH(v)
+		if err != nil {
+			return err
+		}
+		want = append(want, goarch)
+	}
+	slices.Sort(want)
+
+	var matrix struct {
+		Jobs map[string]struct {
+			Strategy struct {
+				Matrix struct {
+					Include []struct {
+						Arch string `yaml:"arch"`
+					} `yaml:"include"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
+		} `yaml:"jobs"`
+	}
+	var pkg, rel aggregateWorkflowDoc
+	if err := errors.Join(yaml.Unmarshal(pkgSrc, &matrix), yaml.Unmarshal(pkgSrc, &pkg)); err != nil {
+		return fmt.Errorf("packages.yml: %w", err)
+	}
+	if err := yaml.Unmarshal(relSrc, &rel); err != nil {
+		return fmt.Errorf("release.yml: %w", err)
+	}
+
+	var errs []error
+	check := func(name string, src []byte, doc aggregateWorkflowDoc, archs func(script string) []string) {
+		script, err := workflowRunScripts(src, job)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			return
+		}
+		if !strings.Contains(script, compareBinariesScript) {
+			errs = append(errs, fmt.Errorf("%s: the %s job does not run %s, so nothing there checks that the "+
+				"release's binaries are the same in every artefact", name, job, compareBinariesScript))
+			return
+		}
+		for _, use := range compareImagesUses {
+			if !strings.Contains(script, use) {
+				errs = append(errs, fmt.Errorf("%s: the %s job does not contain %q, so it may leave out an image "+
+					"that is published", name, job, use))
+			}
+		}
+		compare := doc.Jobs[job]
+		conditional, heedless := compare.If != "", mayContinue(compare.ContinueOnError)
+		for _, step := range compare.Steps {
+			conditional = conditional || step.If != ""
+			heedless = heedless || mayContinue(step.ContinueOnError)
+		}
+		if conditional {
+			errs = append(errs, fmt.Errorf("%s: the %s job or one of its steps has an if:, so the comparison may "+
+				"be skipped", name, job))
+		}
+		if heedless {
+			errs = append(errs, fmt.Errorf("%s: the %s job or one of its steps sets continue-on-error, so binaries "+
+				"that differ would not fail it", name, job))
+		}
+		if got := slices.Sorted(slices.Values(archs(script))); !slices.Equal(got, want) {
+			errs = append(errs, fmt.Errorf("%s: the %s job compares architectures %v, but packagedDistVariants() "+
+				"in magefile.go is %v; update them together", name, job, got, want))
+		}
+	}
+	check("packages.yml", pkgSrc, pkg, func(string) []string {
+		var out []string
+		for _, inc := range matrix.Jobs[job].Strategy.Matrix.Include {
+			out = append(out, inc.Arch)
+		}
+		return out
+	})
+	check("release.yml", relSrc, rel, func(script string) []string {
+		m := releaseCompareLoopRE.FindStringSubmatch(script)
+		if m == nil {
+			return nil
+		}
+		return strings.Fields(m[1])
+	})
+
+	needs, err := jobNeeds(rel.Jobs["release"].Needs)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("release.yml: the release job's needs: %w", err))
+	} else if !slices.Contains(needs, job) {
+		errs = append(errs, fmt.Errorf("release.yml: the release job does not need the %s job, so it publishes "+
+			"whether or not the binaries match the images'", job))
+	}
+	if cond := rel.Jobs["release"].If; cond != "" {
+		errs = append(errs, fmt.Errorf("release.yml: the release job has condition %q, which can publish after a "+
+			"job it needs has failed", cond))
 	}
 	return errors.Join(errs...)
 }
