@@ -229,16 +229,16 @@ var _ = Describe("SQLiteAppendLineConcurrent", func() {
 })
 
 var _ = Describe("SQLiteEnsureReadyIdempotent", func() {
-	It("treats a second EnsureReady as a no-op that preserves data", func() {
+	It("treats a second EnsureReady as a no-op that preserves data", func(ctx SpecContext) {
 		b := newSQLiteBackend()
 		// Migrations already applied by the helper; a second run must be a no-op
 		// and must not error or wipe data.
-		Expect(b.Put(context.Background(), KeySerial, []byte("0002"), BlobPublic)).NotTo(HaveOccurred(), "Put")
-		Expect(b.EnsureReady(context.Background())).NotTo(HaveOccurred(), "second EnsureReady")
-		got, err := b.Get(context.Background(), KeySerial)
+		Expect(b.Put(ctx, KeySerial, []byte("0002"), BlobPublic)).NotTo(HaveOccurred(), "Put")
+		Expect(b.EnsureReady(ctx)).NotTo(HaveOccurred(), "second EnsureReady")
+		got, err := b.Get(ctx, KeySerial)
 		Expect(err).NotTo(HaveOccurred(), "Get after re-migrate")
 		Expect(string(got)).To(Equal("0002"), "data lost across re-migrate")
-	})
+	}, SpecTimeout(specPatience))
 })
 
 var _ = Describe("SQLiteDistributedLockingUnsupported", func() {
@@ -267,13 +267,12 @@ var _ = Describe("SQLiteDistributedLockingUnsupported", func() {
 })
 
 var _ = Describe("SQLiteEndToEndViaStorageService", func() {
-	It("round-trips the content-oriented API over the SQL backend", func() {
+	It("round-trips the content-oriented API over the SQL backend", func(ctx SpecContext) {
 		// Round-trip through StorageService to validate the content-oriented API
 		// works over the SQL backend as it does over the filesystem backend.
 		b := newSQLiteBackend()
 		tmp := GinkgoT().TempDir()
 		svc := NewWithBackend(b, filepath.Join(tmp, "private"))
-		ctx := context.Background()
 
 		Expect(svc.EnsureDirs(ctx)).NotTo(HaveOccurred(), "EnsureDirs")
 		Expect(svc.SaveCACert(ctx, []byte("ca-cert-pem"))).NotTo(HaveOccurred(), "SaveCACert")
@@ -304,5 +303,5 @@ var _ = Describe("SQLiteEndToEndViaStorageService", func() {
 		certs, _ := svc.ListCerts(ctx)
 		Expect(certs).To(HaveLen(1), "ListCerts")
 		Expect(certs[0]).To(Equal("node1"), "ListCerts")
-	})
+	}, SpecTimeout(specPatience))
 })

@@ -123,6 +123,9 @@ var _ = Describe("the go test time limit", func() {
 
 		// GitHub's limit for a job that sets none.
 		const jobDefault = 360
+		// The limit is for one package. The job also has to check out, build and
+		// get as far as starting the package that hangs.
+		const headroom = 15 * time.Minute
 		target := regexp.MustCompile(`mage test:(unit|magefile|backends\w+)`)
 		var checked []string
 		for name, job := range workflow.Jobs {
@@ -134,7 +137,7 @@ var _ = Describe("the go test time limit", func() {
 				checked = append(checked, run)
 				for _, minutes := range []int{job.TimeoutMinutes, step.TimeoutMinutes} {
 					minutes = cmp.Or(minutes, jobDefault)
-					Expect(time.Duration(minutes)*time.Minute).To(BeNumerically(">", limit), "%s, in job %s", run, name)
+					Expect(time.Duration(minutes)*time.Minute).To(BeNumerically(">=", limit+headroom), "%s, in job %s", run, name)
 				}
 			}
 		}

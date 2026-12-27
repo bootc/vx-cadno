@@ -59,10 +59,9 @@ import (
 //
 // A context bounds the wait for another backend or process. It does not bound a
 // second acquisition on the same backend, which queues on a plain mutex: only a
-// SpecTimeout does. The specs that race callers on an already prepared backend
-// have one. Those that prepare a backend twice in sequence do not, so a mutex
-// never released hangs the first of them until goTestTimeout, whose stack dump
-// shows where.
+// SpecTimeout does. So a spec in this package that migrates one backend twice
+// has one, whether it races the callers or runs them in turn, and a mutex never
+// released fails it by name.
 const specPatience = 30 * time.Second
 
 var _ = Describe("Same-host locking", func() {
@@ -785,7 +784,7 @@ var _ = Describe("Same-host locking", func() {
 			expectOneRowPerMigration(ctx, backends[0])
 		})
 
-		It("refuses a schema migration while another holder has the lock", func() {
+		It("refuses a schema migration while another holder has the lock", func(ctx SpecContext) {
 			// The complement, and the operator-visible half: a startup that
 			// cannot get the migration lock must say so rather than proceed.
 			// (That the lock is *held* across the migration is the spec above;
@@ -859,7 +858,7 @@ var _ = Describe("Same-host locking", func() {
 			ready, cancelReady := context.WithTimeout(ctx, specPatience)
 			defer cancelReady()
 			Expect(second.EnsureReady(ready)).To(Succeed())
-		})
+		}, SpecTimeout(specPatience))
 
 		It("still migrates an in-memory database, which has no same-host lock", func() {
 			// EnsureReady's ladder has three arms and this is the one nothing

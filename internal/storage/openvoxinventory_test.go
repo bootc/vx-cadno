@@ -214,10 +214,9 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 	})
 
 	Context("migrated to a structured backend", func() {
-		It("lands every line of a mixed-format inventory in the canonical form", func() {
+		It("lands every line of a mixed-format inventory in the canonical form", func(ctx SpecContext) {
 			// Migrating off the filesystem is the conversion step, so it is
 			// where both forms become the structured backends' one.
-			ctx := context.Background()
 			src := New(GinkgoT().TempDir())
 			Expect(src.EnsureDirs(ctx)).To(Succeed())
 			Expect(src.Backend().Put(ctx, KeyCACert, []byte("ca-cert-pem"), BlobPublic)).To(Succeed())
@@ -240,13 +239,12 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 					"A1B2 2026-01-04T00:00:00UTC 2031-01-04T00:00:00UTC /web.example.com\n" +
 					"2F 2026-01-05T00:00:00UTC 2031-01-05T00:00:00UTC /padded.example.com\n"))
 			Expect(dst.LatestSerialForSubject(ctx, "agent.example.com")).To(Equal("2"))
-		})
+		}, SpecTimeout(specPatience))
 
-		It("refuses a line it cannot read rather than dropping it", func() {
+		It("refuses a line it cannot read rather than dropping it", func(ctx SpecContext) {
 			// The filesystem backend keeps a line it cannot parse, and
 			// migration is where such a line meets a structured store. It
 			// must fail loudly there, never arrive without it.
-			ctx := context.Background()
 			src := New(GinkgoT().TempDir())
 			Expect(src.EnsureDirs(ctx)).To(Succeed())
 			Expect(src.Backend().Put(ctx, KeyCACert, []byte("ca-cert-pem"), BlobPublic)).To(Succeed())
@@ -256,7 +254,7 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 			dst := NewWithBackend(newSQLiteBackend(), "")
 			_, err := MigrateService(ctx, src, dst, MigrateOptions{})
 			Expect(err).To(MatchError(ContainSubstring("malformed inventory line")))
-		})
+		}, SpecTimeout(specPatience))
 
 		It("copies a filesystem-to-filesystem inventory byte for byte", func() {
 			ctx := context.Background()

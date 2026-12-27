@@ -91,7 +91,7 @@ var _ = Describe("SQL schema migrations", func() {
 		// later start failed reading the inventory and nothing ever retried the
 		// migration. Re-running it must finish the job rather than fail on the
 		// columns already there.
-		It("completes the remaining DDL when re-run", func() {
+		It("completes the remaining DDL when re-run", func(ctx SpecContext) {
 			b := newSQLiteBackend()
 
 			// Rewind to the broken state: drop both indices and the last three
@@ -103,9 +103,9 @@ var _ = Describe("SQL schema migrations", func() {
 
 			Expect(b.EnsureReady(ctx)).To(Succeed())
 			expectCertIndexSchema(ctx, b)
-		})
+		}, SpecTimeout(specPatience))
 
-		It("leaves an already-complete schema alone", func() {
+		It("leaves an already-complete schema alone", func(ctx SpecContext) {
 			b := newSQLiteBackend()
 
 			_, err := b.db.ExecContext(ctx, "DELETE FROM bun_migrations")
@@ -114,7 +114,7 @@ var _ = Describe("SQL schema migrations", func() {
 			// Every migration re-runs against the schema it already produced;
 			// each must be a no-op rather than an "already exists" failure.
 			Expect(b.EnsureReady(ctx)).To(Succeed())
-		})
+		}, SpecTimeout(specPatience))
 	})
 
 	Describe("concurrent runners", func() {

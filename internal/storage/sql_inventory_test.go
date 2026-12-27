@@ -284,8 +284,7 @@ var _ = Describe("SQLiteInventoryChainTamperDetection", func() {
 // at each hop, even though the filesystem backend hashes the whole blob while
 // the SQL backend uses a hash chain.
 var _ = Describe("InventoryMigrationRoundTrip", func() {
-	It("preserves entries and integrity across fs→sqlite→fs", func() {
-		ctx := context.Background()
+	It("preserves entries and integrity across fs→sqlite→fs", func(ctx SpecContext) {
 
 		// Source filesystem CA with inventory + integrity.
 		src := New(GinkgoT().TempDir())
@@ -322,7 +321,7 @@ var _ = Describe("InventoryMigrationRoundTrip", func() {
 			"0x0001 2024-01-01T00:00:00UTC 2029-01-01T00:00:00UTC /CN=node1\n"+
 				"0x0002 2024-01-02T00:00:00UTC 2029-01-02T00:00:00UTC /CN=node2\n"+
 				"0x0003 2024-01-03T00:00:00UTC 2029-01-03T00:00:00UTC /CN=node1\n"), "round-tripped inventory")
-	})
+	}, SpecTimeout(specPatience))
 })
 
 // InventoryMigrationRoundTripOverlayDestination reproduces a real-world
