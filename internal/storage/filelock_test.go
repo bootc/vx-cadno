@@ -46,6 +46,24 @@ import (
 // covered by "excludes a real second process" below, which re-executes this
 // test binary.
 
+// specPatience is how long a spec waits for open-ended work that must succeed.
+// It is not a migration budget: the migration keeps the production one, since
+// that is what a real deployment gets and what #298 asked for. This bounds only
+// how patient the *spec* is, which is a separate question and the one that got
+// conflated with the other in #298.
+//
+// Without it, a regression in lock *release* leaves each spec that meets the
+// lock waiting out sqlMigrationTimeout, ten minutes at a time. goTestTimeout in
+// magefile.go leaves room for one of those to fail as itself, not for several
+// in a row (#320). Twenty times the worst migration yet observed.
+//
+// A context bounds the wait for another backend or process. It does not bound a
+// second acquisition on the same backend, which queues on a plain mutex: only a
+// SpecTimeout does. So a spec in this package that migrates one backend twice
+// has one, whether it races the callers or runs them in turn, and a mutex never
+// released fails it by name.
+const specPatience = 30 * time.Second
+
 var _ = Describe("Same-host locking", func() {
 	var ctx context.Context
 
@@ -68,25 +86,6 @@ var _ = Describe("Same-host locking", func() {
 	// 1.508s under -race on a loaded runner. The migration spec below is where
 	// this had drifted onto a success path, which is the whole of #298.
 	const contendedTimeout = 750 * time.Millisecond
-
-	// How long a spec here waits for open-ended work that must succeed. It is
-	// not a migration budget: the migration keeps the production one, since that
-	// is what a real deployment gets and what #298 asked for. This bounds only
-	// how patient the *spec* is, which is a separate question and the one that
-	// got conflated with the other in #298.
-	//
-	// It matters that it is well under ten minutes. sqlMigrationTimeout is
-	// exactly ten minutes, and so is go test's default binary timeout, which
-	// nothing here overrides -- magefile.go passes no -timeout anywhere. This
-	// file is untagged, and unitTestExcludes is empty, so every job that
-	// builds the package runs it: test:unit as well as the four
-	// backend targets, five in all, plus the pre-push hook's `go test -race
-	// ./...`. Left unbounded, a regression in lock *release* would therefore
-	// race those two deadlines and most likely surface as "panic: test timed
-	// out after 10m0s" for the whole package, naming nothing, in all of them --
-	// including the one job every change runs. Twenty times the worst migration
-	// yet observed, and a twentieth of the binary's budget.
-	const specPatience = 30 * time.Second
 
 	svc := func(b Backend) *StorageService {
 		return NewWithBackend(b, filepath.Join(GinkgoT().TempDir(), "private"))
@@ -785,7 +784,7 @@ var _ = Describe("Same-host locking", func() {
 			expectOneRowPerMigration(ctx, backends[0])
 		})
 
-		It("refuses a schema migration while another holder has the lock", func() {
+		It("refuses a schema migration while another holder has the lock", func(ctx SpecContext) {
 			// The complement, and the operator-visible half: a startup that
 			// cannot get the migration lock must say so rather than proceed.
 			// (That the lock is *held* across the migration is the spec above;
@@ -810,9 +809,8 @@ var _ = Describe("Same-host locking", func() {
 			// The refusal's own premise, pinned for the same reason as the reset
 			// below. Without this the guard is one-directional: moving the reset
 			// above this line would put the production budget on the refusal,
-			// which waits its budget out -- and ten minutes is also the binary
-			// timeout, so the likely surface is the package-wide panic rather
-			// than a slow pass. This fails in microseconds instead, and says so.
+			// which waits its budget out: a pass, ten minutes later. This fails
+			// in microseconds instead, and says so.
 			Expect(second.migrationTimeout).To(Equal(contendedTimeout),
 				"the refusal below must run under the contended budget")
 
@@ -855,12 +853,12 @@ var _ = Describe("Same-host locking", func() {
 			// it is a different question, so it is asked here rather than by
 			// shrinking the budget. EnsureReady derives its deadline from this
 			// ctx (context.WithTimeout on the caller's), so the shorter of the
-			// two wins and a wedged lock fails here, naming this spec, instead
-			// of as an unattributed package timeout ten minutes later.
+			// two wins and a lock the first backend still holds fails here in
+			// seconds rather than ten minutes later.
 			ready, cancelReady := context.WithTimeout(ctx, specPatience)
 			defer cancelReady()
 			Expect(second.EnsureReady(ready)).To(Succeed())
-		})
+		}, SpecTimeout(specPatience))
 
 		It("still migrates an in-memory database, which has no same-host lock", func() {
 			// EnsureReady's ladder has three arms and this is the one nothing

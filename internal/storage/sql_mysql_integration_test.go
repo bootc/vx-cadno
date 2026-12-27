@@ -53,7 +53,7 @@ func mysqlDSNFromEnv() string {
 func newMySQLBackend() *SQLBackend {
 	b, err := NewSQLBackend(SQLConfig{Dialect: SQLMySQL, DSN: mysqlDSNFromEnv()})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(b.EnsureReady(context.Background())).To(Succeed())
+	ensureSQLReady(b)
 	for _, table := range []string{"puppet_ca_blobs", "puppet_ca_inventory"} {
 		_, err := b.db.ExecContext(context.Background(), "DELETE FROM "+table)
 		Expect(err).NotTo(HaveOccurred(), "truncate %s", table)
@@ -80,7 +80,7 @@ var _ = Describe("MySQL database that has never been used", func() {
 		DeferCleanup(func() { _ = b.Close() })
 		expectReadsAsEmpty(b)
 
-		Expect(b.EnsureReady(ctx)).To(Succeed())
+		ensureSQLReady(b)
 		dropTables(b)
 		expectReadsFail(b, "Error 1146")
 	})
@@ -257,10 +257,9 @@ var _ = Describe("MySQL AcquireLockDistinctNames", func() {
 })
 
 var _ = Describe("MySQL EndToEndViaStorageService", func() {
-	It("round-trips through the storage service", func() {
+	It("round-trips through the storage service", func(ctx SpecContext) {
 		b := newMySQLBackend()
 		svc := NewWithBackend(b, filepath.Join(GinkgoT().TempDir(), "private"))
-		ctx := context.Background()
 
 		Expect(svc.EnsureDirs(ctx)).To(Succeed())
 		Expect(svc.SaveCACert(ctx, []byte("ca-cert-pem"))).To(Succeed())
@@ -285,7 +284,7 @@ var _ = Describe("MySQL EndToEndViaStorageService", func() {
 		csrs, _ := svc.ListCSRs(ctx)
 		Expect(len(csrs)).To(Equal(1), "ListCSRs = %v, want [node1]", csrs)
 		Expect(csrs[0]).To(Equal("node1"), "ListCSRs = %v, want [node1]", csrs)
-	})
+	}, SpecTimeout(preparedTwiceTimeout))
 })
 
 var _ = Describe("MySQL CertIndex", func() {
@@ -307,9 +306,9 @@ var _ = Describe("MySQL CertIndex", func() {
 })
 
 var _ = Describe("MySQL schema migrations", func() {
-	It("survives two backends migrating the same database at once", func() {
-		sqlMigrationsConcurrentRunners(newMySQLBackend)
-	})
+	It("survives two backends migrating the same database at once", func(ctx SpecContext) {
+		sqlMigrationsConcurrentRunners(ctx, newMySQLBackend)
+	}, SpecTimeout(concurrentRunnersTimeout))
 
 	It("rolls back or resumes a migration failing mid-sequence, per the dialect's contract", func() {
 		migrationDDLFaultInjection(newMySQLBackend())

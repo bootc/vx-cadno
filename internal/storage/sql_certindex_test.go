@@ -515,8 +515,7 @@ var _ = Describe("SQLiteCertIndex", func() {
 // the O(N) scan the index exists to replace, which is slower but correct and
 // so would not be noticed.
 var _ = Describe("CertIndex through an OverlayBackend", func() {
-	It("still answers from the index when the backend is wrapped", func() {
-		ctx := context.Background()
+	It("still answers from the index when the backend is wrapped", func(ctx SpecContext) {
 		dir := GinkgoT().TempDir()
 
 		b, err := NewSQLBackend(SQLConfig{
@@ -562,5 +561,5 @@ var _ = Describe("CertIndex through an OverlayBackend", func() {
 		recs, _, err = svc.CertStatuses(ctx, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(recs[0].State).To(Equal(CertStateSigned))
-	})
+	}, SpecTimeout(specPatience))
 })
