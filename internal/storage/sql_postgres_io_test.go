@@ -1,0 +1,394 @@
+// Copyright (C) 2026 Chris Boot
+// Copyright (C) 2026 Vox Pupuli and contributors
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+package storage
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/uptrace/bun"
+)
+
+// fakePostgres speaks just enough of PostgreSQL's protocol to log a client in
+// and acknowledge its statements, and stops answering where a spec asks it to.
+type fakePostgres struct {
+	// silentAt stops the server at the first statement containing it. A silent
+	// server keeps the connection open and says nothing more on it.
+	silentAt string
+	// silentRows answers a SELECT with its columns and no rows, then stops.
+	silentRows bool
+	// mute accepts connections and never says anything.
+	mute bool
+	// muteTLS agrees to TLS and then says nothing, so the handshake stalls.
+	muteTLS bool
+	// delay comes before the answer to each statement.
+	delay time.Duration
+	// stopReading leaves everything after the login unread.
+	stopReading bool
+}
+
+// start listens on network ("tcp" or "unix") and returns the DSN to reach it.
+func (f *fakePostgres) start(network string) string {
+	GinkgoHelper()
+	address := "127.0.0.1:0"
+	if network == "unix" {
+		// Not GinkgoT().TempDir(), whose path is too long for a socket on macOS.
+		dir, err := os.MkdirTemp("", "pg")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(os.RemoveAll, dir)
+		address = filepath.Join(dir, "s")
+	}
+	ln, err := net.Listen(network, address)
+	Expect(err).NotTo(HaveOccurred())
+
+	done := make(chan struct{})
+	DeferCleanup(func() {
+		close(done)
+		_ = ln.Close()
+	})
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				f.serve(conn)
+				// Silent from here, with the connection still open.
+				<-done
+			}()
+		}
+	}()
+
+	if network == "unix" {
+		return "unix://ca" + address
+	}
+	return "postgres://u:p@" + ln.Addr().String() + "/ca?sslmode=disable"
+}
+
+// serve returns when the server falls silent or the client goes away.
+func (f *fakePostgres) serve(conn net.Conn) {
+	if f.mute {
+		return
+	}
+	in := bufio.NewReader(conn)
+	send := func(kind byte, payload string) {
+		msg := binary.BigEndian.AppendUint32([]byte{kind}, uint32(len(payload)+4))
+		_, _ = conn.Write(append(msg, payload...))
+	}
+	read := func() (string, bool) {
+		var size [4]byte
+		if _, err := io.ReadFull(in, size[:]); err != nil {
+			return "", false
+		}
+		body := make([]byte, binary.BigEndian.Uint32(size[:])-4)
+		_, err := io.ReadFull(in, body)
+		return string(body), err == nil
+	}
+
+	// The first message has no type byte: a request for TLS, or the startup.
+	if _, ok := read(); !ok {
+		return
+	}
+	if f.muteTLS {
+		_, _ = conn.Write([]byte("S"))
+		return
+	}
+	send('R', "\x00\x00\x00\x00") // AuthenticationOk
+	send('Z', "I")
+	if f.stopReading {
+		return
+	}
+	for {
+		if _, err := in.ReadByte(); err != nil {
+			return
+		}
+		query, ok := read()
+		if !ok || f.silentAt != "" && strings.Contains(query, f.silentAt) {
+			return
+		}
+		time.Sleep(f.delay)
+		if f.silentRows && strings.HasPrefix(query, "SELECT") {
+			// One int4 column called "n", and then no DataRow.
+			send('T', "\x00\x01n\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x17\x00\x04\xff\xff\xff\xff\x00\x00")
+			return
+		}
+		send('C', "OK\x00")
+		send('Z', "I")
+	}
+}
+
+// afterQuery is a bun query hook that runs once a statement has been answered.
+type afterQuery func()
+
+func (afterQuery) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
+func (f afterQuery) AfterQuery(context.Context, *bun.QueryEvent)                      { f() }
+
+var _ = Describe("PostgreSQL I/O limits", func() {
+	const (
+		// requestTimeout is the backend's, and so the limit on a call that has
+		// no deadline of its own.
+		requestTimeout = 300 * time.Millisecond
+		// prompt is how long any of these may take on a loaded machine. It is
+		// under both of pgdriver's own timeouts, 5s and 10s, so neither of
+		// those can be what ended the call.
+		prompt = 4 * time.Second
+		// roomy is a caller's deadline that is not meant to be what ends a call.
+		roomy = time.Minute
+	)
+
+	open := func(dsn string) *SQLBackend {
+		GinkgoHelper()
+		b, err := NewSQLBackend(SQLConfig{Dialect: SQLPostgres, DSN: dsn, RequestTimeout: requestTimeout})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = b.Close() })
+		return b
+	}
+
+	// expectPrompt runs fn and fails, rather than hangs, if it does not return.
+	expectPrompt := func(fn func() error) error {
+		GinkgoHelper()
+		result := make(chan error, 1)
+		go func() { result <- fn() }()
+		var err error
+		Eventually(result).WithTimeout(prompt).Should(Receive(&err), "the call is still waiting on a silent server")
+		return err
+	}
+
+	bg := context.Background()
+
+	Describe("a server that stops answering", func() {
+		// None of these gives the driver a deadline: it drops the context for
+		// COMMIT, ROLLBACK and result rows, and the rest are called without one.
+		DescribeTable("does not hang a call that has no deadline",
+			func(server fakePostgres, call func(b *SQLBackend) error) {
+				b := open(server.start("tcp"))
+				err := expectPrompt(func() error { return call(b) })
+				Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+			},
+			Entry("connecting", fakePostgres{mute: true},
+				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
+			Entry("a ping", fakePostgres{silentAt: "SELECT 1"},
+				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
+			Entry("beginning a transaction", fakePostgres{silentAt: "BEGIN"},
+				func(b *SQLBackend) error { _, err := b.db.BeginTx(bg, nil); return err }),
+			Entry("committing", fakePostgres{silentAt: "COMMIT"}, func(b *SQLBackend) error {
+				return b.db.RunInTx(bg, nil, func(context.Context, bun.Tx) error { return nil })
+			}),
+			Entry("rolling back", fakePostgres{silentAt: "ROLLBACK"}, func(b *SQLBackend) error {
+				tx, err := b.db.BeginTx(bg, nil)
+				if err != nil {
+					return err
+				}
+				return tx.Rollback()
+			}),
+			Entry("reading rows", fakePostgres{silentRows: true}, func(b *SQLBackend) error {
+				var n []int
+				return b.db.NewRaw("SELECT n").Scan(bg, &n)
+			}),
+		)
+
+		It("does not hang a TLS handshake", func() {
+			dsn := (&fakePostgres{muteTLS: true}).start("tcp")
+			b := open(strings.Replace(dsn, "sslmode=disable", "sslmode=require", 1))
+			err := expectPrompt(func() error { return b.db.PingContext(bg) })
+			// The connection's deadline and the context's are the same moment,
+			// and either can be what ends the handshake.
+			Expect(err).To(Or(MatchError(os.ErrDeadlineExceeded), MatchError(context.DeadlineExceeded)))
+			Expect(err).To(MatchError(ContainSubstring("TLS handshake failed")))
+		})
+
+		It("does not spend a caller's longer deadline on logging in", func() {
+			b := open((&fakePostgres{mute: true}).start("tcp"))
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})).To(MatchError(os.ErrDeadlineExceeded))
+		})
+
+		It("does not keep a named lock when it will not answer the unlock", func() {
+			b := open((&fakePostgres{silentAt: "pg_advisory_unlock"}).start("tcp"))
+			lock, err := b.AcquireLock(bg, "crl")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(expectPrompt(lock.Unlock)).To(MatchError(os.ErrDeadlineExceeded))
+
+			// The session, and with it the server's side of the lock, is gone,
+			// and so is this process's.
+			Expect(b.db.Stats().OpenConnections).To(BeZero())
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(bg, "crl")
+				return err
+			})).To(Succeed())
+		})
+
+		It("does not hang a write", func() {
+			b := open((&fakePostgres{stopReading: true}).start("tcp"))
+			// More than the socket buffers hold, so the write itself blocks.
+			statement := "SELECT '" + strings.Repeat("x", 32<<20) + "'"
+			Expect(expectPrompt(func() error {
+				_, err := b.db.ExecContext(bg, statement)
+				return err
+			})).To(MatchError(os.ErrDeadlineExceeded))
+		})
+	})
+
+	Describe("a call that has a deadline", func() {
+		// The server takes longer than the fallback, so the deadline is what the
+		// call has to be living by.
+		slow := fakePostgres{delay: 3 * requestTimeout}
+
+		exec := func(b *SQLBackend, timeout time.Duration) error {
+			ctx, cancel := context.WithTimeout(bg, timeout)
+			defer cancel()
+			_, err := b.db.ExecContext(ctx, "UPDATE t")
+			return err
+		}
+
+		It("is held to that deadline and nothing shorter", func() {
+			Expect(exec(open(slow.start("tcp")), roomy)).To(Succeed())
+		})
+
+		DescribeTable("is still held to a shorter timeout given in the DSN",
+			func(network, param string) {
+				dsn := slow.start(network)
+				if strings.Contains(dsn, "?") {
+					dsn += "&" + param
+				} else {
+					dsn += "?sslmode=disable&" + param
+				}
+				Expect(exec(open(dsn), roomy)).To(MatchError(os.ErrDeadlineExceeded))
+			},
+			Entry("read_timeout, postgres://", "tcp", "read_timeout=100ms"),
+			Entry("timeout, postgres://", "tcp", "timeout=100ms"),
+			Entry("read_timeout, unix://", "unix", "read_timeout=100ms"),
+			Entry("timeout, unix://", "unix", "timeout=100ms"),
+		)
+
+		It("is still held to a shorter write_timeout given in the DSN", func() {
+			dsn := (&fakePostgres{stopReading: true}).start("tcp")
+			b := open(dsn + "&write_timeout=100ms")
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			Expect(expectPrompt(func() error {
+				_, err := b.db.ExecContext(ctx, "SELECT '"+strings.Repeat("x", 32<<20)+"'")
+				return err
+			})).To(MatchError(os.ErrDeadlineExceeded))
+		})
+
+		It("reads a DSN timeout of 0 as no timeout", func() {
+			Expect(exec(open(slow.start("tcp")+"&timeout=0"), roomy)).To(Succeed())
+		})
+	})
+
+	Describe("waiting for a lock another replica holds", func() {
+		var b *SQLBackend
+
+		BeforeEach(func() {
+			b = open((&fakePostgres{silentAt: "pg_advisory_lock"}).start("tcp"))
+		})
+
+		// Whichever way the wait ends, the connection may yet be granted the
+		// lock, so it must not go back to the pool, and the next caller in this
+		// process must not find the name still taken.
+		expectNothingKept := func() {
+			GinkgoHelper()
+			Expect(b.db.Stats().OpenConnections).To(BeZero(), "the abandoned connection was kept")
+			local := b.localLockFor("crl")
+			Expect(local.TryLock()).To(BeTrue(), "the process-local lock was kept")
+			local.Unlock()
+		}
+
+		It("stops as soon as the wait is cancelled", func() {
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			time.AfterFunc(requestTimeout, cancel)
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})).To(MatchError(context.Canceled))
+			expectNothingKept()
+		})
+
+		It("stops after the request timeout when the caller has no deadline, and says so", func() {
+			err := expectPrompt(func() error {
+				_, err := b.AcquireLock(bg, "crl")
+				return err
+			})
+			Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+			Expect(err).To(MatchError(And(ContainSubstring(`lock "crl"`), ContainSubstring("sql_request_timeout_sec"),
+				ContainSubstring("another vx-cadno or a migration probably holds it"))))
+			expectNothingKept()
+		})
+
+		It("gives the lock up if the wait is cancelled just as it is granted", func() {
+			b = open((&fakePostgres{}).start("tcp"))
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			b.db = b.db.WithQueryHook(afterQuery(cancel))
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})).To(MatchError(context.Canceled))
+			expectNothingKept()
+		})
+
+		It("reports the caller's deadline as such", func() {
+			ctx, cancel := context.WithTimeout(bg, requestTimeout)
+			defer cancel()
+			err := expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})
+			Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "%v", err)
+			expectNothingKept()
+		})
+
+		It("reports the caller's deadline as such when the connection notices it first", func() {
+			// The connection's deadline and the context's own timer fire at the
+			// same moment, so the spec above can end either way. This context has
+			// no timer, which leaves only the connection's deadline.
+			ctx := timerlessContext{Context: bg, deadline: time.Now().Add(requestTimeout)}
+			Expect(expectPrompt(func() error {
+				_, err := b.AcquireLock(ctx, "crl")
+				return err
+			})).To(MatchError(context.DeadlineExceeded))
+			expectNothingKept()
+		})
+	})
+})
+
+// timerlessContext reports a deadline but never ends when it passes.
+type timerlessContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c timerlessContext) Deadline() (time.Time, bool) { return c.deadline, true }

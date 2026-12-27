@@ -439,3 +439,100 @@ var _ = Describe("Postgres inventory verification beside a peer's appends", func
 		expectVerificationBesidePeerAppends(reader, writer)
 	})
 })
+
+var _ = Describe("Postgres waits longer than the driver's own timeouts", func() {
+	// pgdriver gives up on a read after 10s unless told otherwise (#899).
+	const held = 11 * time.Second
+
+	// One spec, because each of these has to outlast those 10s and running them
+	// side by side costs that once.
+	It("outlasts them on a lock, a migration step and an ordinary statement", func(specCtx SpecContext) {
+		// A SpecContext does not report its deadline, and a call without one is
+		// held to sql_request_timeout_sec.
+		ctx, cancel := context.WithTimeout(specCtx, time.Minute)
+		defer cancel()
+		holder, waiter, migrating, queued := newPostgresBackend(), newPostgresBackend(), newPostgresBackend(), newPostgresBackend()
+		// The migration's own ALTER TABLE has to wait for this transaction.
+		dropCertIndexSchema(ctx, holder, certIndexColumns)
+		_, err := holder.db.ExecContext(ctx, "DELETE FROM bun_migrations WHERE name = ?", certIndexVersion)
+		Expect(err).NotTo(HaveOccurred())
+		tx, err := holder.db.BeginTx(ctx, nil)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, "LOCK TABLE puppet_ca_inventory IN ACCESS EXCLUSIVE MODE")
+		Expect(err).NotTo(HaveOccurred())
+		crl, err := holder.AcquireLock(ctx, "crl")
+		Expect(err).NotTo(HaveOccurred())
+		releaseCRL := sync.OnceValue(crl.Unlock)
+		defer func() { _ = releaseCRL() }()
+
+		patient, err := NewSQLBackend(SQLConfig{Dialect: SQLPostgres, DSN: postgresDSNFromEnv(), RequestTimeout: 3 * held})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = patient.Close() })
+
+		start := time.Now()
+		type result struct {
+			what string
+			took time.Duration
+			err  error
+		}
+		results := make(chan result, 4)
+		run := func(what string, fn func() error) {
+			go func() {
+				err := fn()
+				results <- result{what, time.Since(start), err}
+			}()
+		}
+		run("a named lock another replica holds", func() error {
+			lock, err := waiter.AcquireLock(ctx, "crl")
+			if err != nil {
+				return err
+			}
+			return lock.Unlock()
+		})
+		// Whichever of these two is first holds the migration lock while its
+		// migration waits for the table, so the other waits for the lock.
+		run("a migration", func() error { return migrating.EnsureReady(ctx) })
+		run("a migration queued behind another", func() error { return queued.EnsureReady(ctx) })
+		run("a statement within sql_request_timeout_sec", func() error {
+			callCtx, cancel := patient.callCtx(ctx)
+			defer cancel()
+			_, err := patient.db.ExecContext(callCtx, "SELECT pg_sleep(?)", held.Seconds())
+			return err
+		})
+
+		time.Sleep(time.Until(start.Add(held)))
+		Expect(tx.Rollback()).To(Succeed())
+		Expect(releaseCRL()).To(Succeed())
+
+		for range cap(results) {
+			var r result
+			Eventually(ctx, results).WithTimeout(held).Should(Receive(&r))
+			Expect(r.err).NotTo(HaveOccurred(), r.what)
+			Expect(r.took).To(BeNumerically(">=", held), "%s did not have to wait", r.what)
+		}
+		expectCertIndexSchema(ctx, holder)
+		expectOneRowPerMigration(ctx, holder)
+	}, SpecTimeout(2*time.Minute))
+
+	It("leaves nothing queued for a lock whose wait was cancelled", func(ctx SpecContext) {
+		holder, waiter := newPostgresBackend(), newPostgresBackend()
+		lock, err := holder.AcquireLock(ctx, "crl")
+		Expect(err).NotTo(HaveOccurred())
+		release := sync.OnceValue(lock.Unlock)
+		defer func() { _ = release() }()
+
+		waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		time.AfterFunc(500*time.Millisecond, cancel)
+		_, err = waiter.AcquireLock(waitCtx, "crl")
+		Expect(err).To(MatchError(context.Canceled))
+
+		// Had the abandoned session kept the lock once granted it, nobody else
+		// could take it after the holder lets go.
+		Expect(release()).To(Succeed())
+		next, err := waiter.AcquireLock(ctx, "crl")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(next.Unlock()).To(Succeed())
+	}, SpecTimeout(30*time.Second))
+})

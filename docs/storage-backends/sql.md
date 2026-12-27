@@ -258,6 +258,20 @@ database's CA is rotated, but new ones fail, so the connection pool runs down
 gradually rather than all at once. Restart `vx-cadno` whenever the CA
 changes; some operators issue database CAs that last only weeks or months.
 
+Leave `timeout` and `read_timeout` out of the DSN unless you want a shorter
+limit than vx-cadno's own. Either one caps every wait for the database to
+answer, however long vx-cadno would otherwise allow it: a wait for another
+replica's lock (up to a minute), a step of a schema migration
+(`sql_migration_timeout_sec`) and an ordinary operation
+(`sql_request_timeout_sec`). `read_timeout=10s`, for example, fails a start that
+queues for more than 10 seconds behind another replica's migration. A longer
+value does harm too: it replaces `sql_request_timeout_sec` as the limit on
+committing and on reading each row, described next.
+
+`sql_request_timeout_sec` also limits logging in to the database, committing,
+and reading each row of a result, even during a migration. Do not set it lower
+than those can take on a busy database.
+
 On the command line, keep the password out of the arguments by putting the DSN
 in a file (see [keeping the database password private](#keeping-the-database-password-private)):
 

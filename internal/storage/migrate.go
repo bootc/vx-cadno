@@ -126,7 +126,8 @@ const AllowUnverifiedSourceFlag = "allow-unverified-source"
 // lock fall through to the same-host flock, so a migration and a booting server
 // on one host now exclude each other rather than racing. What that costs is
 // patience — MigrateService applies no timeout, so a contended lock waits
-// indefinitely (see docs/development/locking/tiers.md).
+// indefinitely, except on PostgreSQL, where it waits for the request timeout
+// (see docs/development/locking/tiers.md).
 const migrateLockName = "bootstrap"
 
 // MigrateService copies src to dst exactly like Migrate, but holds each
@@ -141,9 +142,10 @@ const migrateLockName = "bootstrap"
 // loop rather than parking on a mutex — a live poll, not a blocked goroutine,
 // which is what a maintainer reading a stack dump needs to know. Since
 // MigrateService applies no timeout, that wait never ends; it announces itself
-// on the first refusal ("Waiting for the vx-cadno lock"), so interrupt it. Migrating
-// a store onto itself is not a supported operation, and this is now the same
-// failure on every backend rather than only the distributed ones.
+// on the first refusal ("Waiting for the vx-cadno lock"), so interrupt it. The
+// exception is PostgreSQL, where the second acquisition fails after the request
+// timeout. Migrating a store onto itself is not a supported operation on any
+// backend.
 //
 // A source this process cannot write to is fine: the same-host lock reports
 // itself unsupported rather than failing there, since a store nothing can write
