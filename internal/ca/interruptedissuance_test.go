@@ -337,6 +337,23 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		Entry("import", importing),
 	)
 
+	// Only that write fails, so a renewal that went on to retire the certificate
+	// it replaces would succeed at it.
+	DescribeTable("leaves the certificate in use valid when its replacement cannot be stored",
+		func(op operation) {
+			call, before := op.prepare()
+			backend.onSaveCert = func(context.Context) error { return errStorageGone }
+			Expect(call(ctx)).Error().To(MatchError(errStorageGone))
+			Expect(stored()).To(Equal(before))
+			inUse, ok := new(big.Int).SetString(before, 16)
+			Expect(ok).To(BeTrue())
+			Expect(myCA.IsRevokedSerial(ctx, inUse)).To(BeFalse())
+		},
+		Entry("renew", renew),
+		Entry("auto-renew", autoRenew),
+		Entry("renew by an operator", renewStored),
+	)
+
 	Context("when a renewal was recorded and could not be stored", func() {
 		var (
 			old         *x509.Certificate
@@ -563,6 +580,15 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 				func(b *interruptedBackend, on bool) { b.failCRLRead = on }, "checking whether serial"),
 		)
 
+		It("refuses it, and overwrites nothing, when what is stored cannot be read", func() {
+			interrupt()
+			unreadable := []byte("not a certificate")
+			Expect(store.SaveCert(ctx, subject, unreadable)).To(Succeed())
+			_, err := myCA.ImportCertificate(ctx, subject, certPEM)
+			Expect(err).To(MatchError(ca.ErrSerialExists))
+			Expect(store.GetCert(ctx, subject)).To(Equal(unreadable))
+		})
+
 		It("refuses it once the name holds another certificate", func() {
 			interrupt()
 			other := first()
@@ -616,5 +642,26 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.Imported).To(BeFalse())
 		Expect(listed()).To(HaveLen(1))
+	})
+
+	// What an interrupted renewal left before #921, and the repair that
+	// docs/upgrading.md gives for it.
+	It("adds the missing entry for a stored renewal, and revokes nothing", func() {
+		old := first()
+		certPEM := mint(0xABCDEF, subject)
+		renewed := parse(certPEM)
+		Expect(store.SaveCert(ctx, subject, certPEM)).To(Succeed())
+
+		res, err := myCA.ImportCertificate(ctx, subject, certPEM)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.Imported).To(BeTrue())
+		Expect(listed()).To(Equal([]string{hex(old), "ABCDEF"}))
+		Expect(stored()).To(Equal("ABCDEF"))
+		Expect(myCA.IsRevokedSerial(ctx, old.SerialNumber)).To(BeFalse())
+		Expect(myCA.IsRevokedSerial(ctx, renewed.SerialNumber)).To(BeFalse())
+
+		Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+		Expect(myCA.IsRevokedSerial(ctx, old.SerialNumber)).To(BeTrue())
+		Expect(myCA.IsRevokedSerial(ctx, renewed.SerialNumber)).To(BeTrue())
 	})
 })
