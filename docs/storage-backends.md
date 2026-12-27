@@ -516,7 +516,7 @@ Copying a store to another backend with `vx-cadno-ctl migrate`. See
 | Replicas | one active | one active | many (active/active) | many (active/active) | many (active/active) |
 | Operational dependencies | none | none (single file) | SQL server | healthy etcd cluster | Redis/Valkey primary (+ Sentinel) |
 | CA key exposure | local file | in DB unless `ca_key_file` set | in DB unless `ca_key_file` set | in etcd unless `ca_key_file` set | in Redis unless `ca_key_file` set |
-| Backup/restore | tar `<cadir>/` | copy `.db` (+ WAL) + local dirs | DB dump + local dirs | etcd snapshot + local dirs | RDB/AOF + local dirs |
+| [Backup/restore](backup-and-restore.md) | tar `<cadir>/`, stopped | `sqlite3 .backup` + local files | DB dump + local files | etcd snapshot + local files | RDB file + local files |
 | Cross-node consistency | single node | single node | strong | strongest | strong (narrow failover window) |
 | Second instance, same store | refused (`flock`) | refused (`flock`) | supported | supported | supported |
 | Drop-in for OpenVox or Puppet Server CA | yes | no (key paths change) | no (key paths change) | no (key paths change) | no (key paths change) |
@@ -536,7 +536,7 @@ Copying a store to another backend with `vx-cadno-ctl migrate`. See
 
 Use `filesystem` for single-node installs or migrating from an OpenVox or
 Puppet Server CA. Use `sqlite` for a single-node install that prefers one database file
-over a cadir tree (e.g. simpler backups). Use `postgres` or `mysql` when you
+over a cadir tree. Use `postgres` or `mysql` when you
 want multiple `vx-cadno` replicas backed by a database you already operate.
 Use `etcd` when you need multiple replicas and want the strongest cross-node
 guarantees. Use `redis` (or its alias `valkey`) when you already run Redis or
