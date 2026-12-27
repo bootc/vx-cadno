@@ -52,11 +52,22 @@ type fakePostgres struct {
 	delay time.Duration
 	// stopReading leaves everything after the login unread.
 	stopReading bool
-	// refuseAt answers a statement containing it with an error, and hangUpAt
-	// closes the connection instead of answering one.
-	refuseAt string
-	hangUpAt string
+	// refuseAt answers a statement containing it with the error refuseWith, and
+	// then hangs up if that is a FATAL or a PANIC. hangUpAt closes the connection
+	// instead of answering one.
+	refuseAt   string
+	refuseWith string
+	hangUpAt   string
 }
+
+// postgresError is the body of an error as PostgreSQL sends it.
+func postgresError(severity, code string) string {
+	return "S" + severity + "\x00V" + severity + "\x00C" + code + "\x00Mrefused by the fake\x00\x00"
+}
+
+// pgbouncerError is the body of the error PgBouncer sends when it loses the
+// server. It lacks the V field, which is the one pgdriver takes the severity from.
+const pgbouncerError = "SFATAL\x00C08P01\x00Mserver conn crashed?\x00\x00"
 
 // start listens on network ("tcp" or "unix") and returns the DSN to reach it.
 func (f *fakePostgres) start(network string) string {
@@ -146,7 +157,10 @@ func (f *fakePostgres) serve(conn net.Conn) bool {
 			return true
 		}
 		if at(f.refuseAt) {
-			send('E', "SERROR\x00VERROR\x00C40001\x00Mrefused by the fake\x00\x00")
+			send('E', f.refuseWith)
+			if strings.HasPrefix(f.refuseWith, "SFATAL") || strings.HasPrefix(f.refuseWith, "SPANIC") {
+				return false
+			}
 			send('Z', "I")
 			continue
 		}
@@ -350,7 +364,12 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			Entry("no answer to the commit", fakePostgres{silentAt: "COMMIT"}, "", true, commit),
 			Entry("no answer within the DSN's timeout", fakePostgres{silentAt: "COMMIT"}, "&read_timeout=50ms", true, commit),
 			Entry("connection lost at the commit", fakePostgres{hangUpAt: "COMMIT"}, "", true, commit),
-			Entry("commit refused", fakePostgres{refuseAt: "COMMIT"}, "", false, commit),
+			Entry("commit refused", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "40001")}, "", false, commit),
+			Entry("session ended by the server, FATAL", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("FATAL", "57P01")}, "", true, commit),
+			Entry("session ended by the server, PANIC", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("PANIC", "XX000")}, "", true, commit),
+			Entry("server lost by PgBouncer", fakePostgres{refuseAt: "COMMIT", refuseWith: pgbouncerError}, "", true, commit),
+			Entry("server lost by another proxy", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "08006")}, "", true, commit),
+			Entry("completion unknown to the server", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "40003")}, "", true, commit),
 			Entry("connection already closed", fakePostgres{}, "", false, func(b *SQLBackend) error {
 				conn, err := b.db.Conn(bg)
 				Expect(err).NotTo(HaveOccurred())

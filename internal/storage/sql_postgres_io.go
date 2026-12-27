@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -132,12 +133,25 @@ type postgresTx struct {
 // the connection does not mean that the transaction was not saved.
 func (t *postgresTx) Commit() error {
 	err := t.Tx.Commit()
-	var refused pgdriver.Error
-	if err == nil || t.readOnly || errors.Is(err, driver.ErrBadConn) || errors.As(err, &refused) {
+	if err == nil || t.readOnly || errors.Is(err, driver.ErrBadConn) || refusedByPostgres(err) {
 		// Saved; nothing to save; never sent; or answered, with a refusal.
 		return err
 	}
 	return fmt.Errorf("the database did not confirm the commit, so the change may or may not have been saved: %w", err)
+}
+
+// refusedByPostgres reports whether err is the server's answer that it did not do
+// what it was asked. An answer that ends the session is not one: PostgreSQL can
+// give it after saving a commit, and has a PANIC for just that. Nor is one that
+// says the outcome is unknown, or that something between here and the server lost
+// it: SQLSTATE 40003 and class 08.
+func refusedByPostgres(err error) bool {
+	var answer pgdriver.Error
+	if !errors.As(err, &answer) {
+		return false
+	}
+	severity, code := answer.Field('V'), answer.Field('C')
+	return severity != "FATAL" && severity != "PANIC" && code != "40003" && !strings.HasPrefix(code, "08")
 }
 
 // postgresConn is a connection to PostgreSQL that is never without a deadline:
