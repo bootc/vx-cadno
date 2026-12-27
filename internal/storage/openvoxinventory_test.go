@@ -174,6 +174,9 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 				{Serial: "2", NotBefore: "2026-01-02T00:00:00UTC", NotAfter: "2031-01-02T00:00:00UTC", Subject: "agent.example.com"},
 				{Serial: "9F3C", NotBefore: "2026-02-01T00:00:00UTC", NotAfter: "2031-02-01T00:00:00UTC", Subject: "agent.example.com"},
 			}))
+			// In the order they were issued, not that of their serials.
+			Expect(svc.EntriesForSubject(ctx, "web.example.com")).To(HaveExactElements(
+				HaveField("Serial", "A1B2"), HaveField("Serial", "4")))
 			_, err = svc.EntriesForSubject(ctx, "agent")
 			Expect(err).To(MatchError(fs.ErrNotExist))
 		})
@@ -205,6 +208,7 @@ var _ = Describe("Reading a filesystem inventory written by OpenVox Server", fun
 			Expect(svc.Backend().Put(ctx, KeyInventory, []byte(ovsAgentLine+"\n"), BlobPrivate)).To(Succeed())
 			Expect(svc.RebuildInventoryHMAC(ctx)).To(Succeed())
 			Expect(svc.LatestSerialForSubject(ctx, "agent.example.com")).To(Equal("2"))
+			Expect(svc.EntriesForSubject(ctx, "agent.example.com")).To(HaveExactElements(HaveField("Serial", "2")))
 		})
 
 		It("does not resolve OpenVox Server's CA certificate as a certname", func() {

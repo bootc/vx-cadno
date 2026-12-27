@@ -94,6 +94,10 @@ func expectEntriesForSubject(ctx context.Context, svc *StorageService) {
 		{Serial: "0001", NotBefore: "2024-01-01T00:00:00UTC", NotAfter: "2029-01-01T00:00:00UTC", Subject: "node1"},
 		{Serial: "0003", NotBefore: "2024-01-03T00:00:00UTC", NotAfter: "2029-01-03T00:00:00UTC", Subject: "node1"},
 	}))
+	// Issued last, with the lowest serial: the order is that of issuance.
+	Expect(svc.AppendInventory(ctx, "0000 2024-01-04T00:00:00UTC 2029-01-04T00:00:00UTC /node1")).To(Succeed())
+	Expect(svc.EntriesForSubject(ctx, "node1")).To(HaveExactElements(
+		HaveField("Serial", "0001"), HaveField("Serial", "0003"), HaveField("Serial", "0000")))
 	for _, absent := range []string{"node", "node11", "NODE1", ""} {
 		_, err := svc.EntriesForSubject(ctx, absent)
 		Expect(err).To(MatchError(fs.ErrNotExist), "%q", absent)
