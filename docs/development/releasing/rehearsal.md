@@ -308,5 +308,12 @@ name:
 $ gh api --method DELETE /user/packages/container/<fork-name>-charts%2Fvx-cadno/versions/<version-id>
 ```
 
+**Step 4: take `delete:packages` off the token again**, if you added it in step
+2. It covers every package your account administers, not only the fork's:
+
+```console
+$ gh auth refresh --hostname github.com --remove-scopes delete:packages
+```
+
 Deleting the rehearsal tags is not strictly necessary, but leaving them behind
 means a later `git fetch --tags` from the fork pollutes your local tag list.
