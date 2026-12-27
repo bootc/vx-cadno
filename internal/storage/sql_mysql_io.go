@@ -89,12 +89,19 @@ type mysqlConnector struct {
 	timeout time.Duration
 }
 
+// errMySQLLoginLimit is the cause of a login's context when this limit ended it
+// and not the caller's own deadline.
+var errMySQLLoginLimit = errors.New("login limit reached")
+
 func (c mysqlConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errMySQLLoginLimit)
 	defer cancel()
 	var netConn *mysqlNetConn
 	conn, err := c.Connector.Connect(context.WithValue(ctx, mysqlDialledKey{}, &netConn))
 	if err != nil {
+		if errors.Is(context.Cause(ctx), errMySQLLoginLimit) {
+			err = fmt.Errorf("logging in took longer than %s (sql_request_timeout_sec): %w", c.timeout, err)
+		}
 		return nil, err
 	}
 	full, ok := conn.(mysqlDriverConn)
@@ -180,10 +187,7 @@ type mysqlTx struct {
 func (t *mysqlTx) Commit() error {
 	usable := t.conn.IsValid()
 	t.conn.netConn.allow(context.Background())
-	err := t.Tx.Commit()
-	if err != nil && t.conn.netConn.timedOut {
-		err = fmt.Errorf("no answer within %s (sql_request_timeout_sec): %w", t.conn.netConn.fallback, err)
-	}
+	err := t.conn.netConn.nameLimit(t.Tx.Commit())
 	var refused *mysqldriver.MySQLError
 	if err == nil || t.readOnly || !usable || errors.Is(err, driver.ErrBadConn) || errors.As(err, &refused) {
 		// Saved; nothing to save; never sent; or answered, with a refusal.
@@ -194,7 +198,7 @@ func (t *mysqlTx) Commit() error {
 
 func (t *mysqlTx) Rollback() error {
 	t.conn.netConn.allow(context.Background())
-	return t.Tx.Rollback()
+	return t.conn.netConn.nameLimit(t.Tx.Rollback())
 }
 
 // mysqlNetConn is a connection to MySQL on which no read or write is without a
@@ -222,6 +226,15 @@ func (c *mysqlNetConn) allow(ctx context.Context) {
 	if deadline, ok := ctx.Deadline(); ok {
 		c.until = deadline.Add(mysqlDeadlineGrace)
 	}
+}
+
+// nameLimit names the setting to raise in err, if the fallback is what ended the
+// call. It is for calls that were allowed nothing longer.
+func (c *mysqlNetConn) nameLimit(err error) error {
+	if err == nil || !c.timedOut {
+		return err
+	}
+	return fmt.Errorf("no answer within %s (sql_request_timeout_sec): %w", c.fallback, err)
 }
 
 func (c *mysqlNetConn) deadline() time.Time {

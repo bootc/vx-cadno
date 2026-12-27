@@ -24,6 +24,7 @@ import (
 	"database/sql/driver"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,12 +151,23 @@ func (f *fakeMySQL) serve(conn net.Conn) bool {
 		return true
 	}
 
+	var prepared string
 	for {
 		msg, more := read()
 		if !more || msg == "" {
 			return false
 		}
 		command, query := msg[0], msg[1:]
+		switch command {
+		case 0x16: // COM_STMT_PREPARE, answered as statement 1, with no parameters
+			prepared = query
+			send("\x00\x01\x00\x00\x00" + strings.Repeat("\x00", 7))
+			continue
+		case 0x17: // COM_STMT_EXECUTE
+			query = prepared
+		case 0x19: // COM_STMT_CLOSE, which has no answer
+			continue
+		}
 		if command == 0x0e { // COM_PING
 			if f.silentAtPing {
 				return true
@@ -226,6 +238,11 @@ var _ = Describe("MySQL I/O limits", func() {
 		roomy = time.Minute
 	)
 	bg := context.Background()
+	ourLimit := ContainSubstring("no answer within 300ms (sql_request_timeout_sec)")
+	loginLimit := ContainSubstring("logging in took longer than 300ms (sql_request_timeout_sec)")
+	// tooLong is more than the socket buffers hold, so writing it blocks if the
+	// server does not read it.
+	tooLong := "SELECT '" + strings.Repeat("x", 32<<20) + "'"
 
 	// expectPrompt runs fn and fails, rather than hangs, if it does not return.
 	expectPrompt := func(fn func() error) error {
@@ -268,6 +285,15 @@ var _ = Describe("MySQL I/O limits", func() {
 	selectOne := func(b *SQLBackend, ctx context.Context) error {
 		var n string
 		return b.db.QueryRowContext(ctx, "SELECT n").Scan(&n)
+	}
+	execPrepared := func(b *SQLBackend, ctx context.Context) error {
+		stmt, err := b.db.DB.PrepareContext(ctx, "UPDATE t")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = stmt.Close() }()
+		_, err = stmt.ExecContext(ctx)
+		return err
 	}
 	commit := func(b *SQLBackend) error {
 		return b.db.RunInTx(bg, nil, func(context.Context, bun.Tx) error { return nil })
@@ -314,6 +340,8 @@ var _ = Describe("MySQL I/O limits", func() {
 				func(b *SQLBackend) error { _, err := b.db.BeginTx(bg, nil); return err }),
 			Entry("a statement", &fakeMySQL{silentAt: "UPDATE"},
 				func(b *SQLBackend) error { _, err := b.db.ExecContext(bg, "UPDATE t"); return err }),
+			Entry("a prepared statement", &fakeMySQL{silentAt: "UPDATE"},
+				func(b *SQLBackend) error { return execPrepared(b, bg) }),
 			Entry("reading rows", &fakeMySQL{silentAfterColumns: true},
 				func(b *SQLBackend) error { return selectOne(b, bg) }),
 			Entry("finishing a result", &fakeMySQL{silentAfterRow: true},
@@ -372,15 +400,28 @@ var _ = Describe("MySQL I/O limits", func() {
 			b := open(&fakeMySQL{drip: true}, "")
 			ctx, cancel := context.WithTimeout(bg, roomy)
 			defer cancel()
-			Expect(expectPrompt(func() error { return b.db.PingContext(ctx) })).To(HaveOccurred())
+			Expect(expectPrompt(func() error { return b.db.PingContext(ctx) })).To(MatchError(loginLimit))
+		})
+
+		It("does not blame the request timeout for a login that ran out of the caller's time", func() {
+			b := open(&fakeMySQL{drip: true}, "")
+			ctx, cancel := context.WithTimeout(bg, requestTimeout/3)
+			defer cancel()
+			Expect(expectPrompt(func() error { return b.db.PingContext(ctx) })).
+				To(And(MatchError(context.DeadlineExceeded), Not(MatchError(loginLimit))))
+		})
+
+		It("names the request timeout when that is what ended a rollback", func() {
+			b := open(&fakeMySQL{silentAt: "ROLLBACK"}, "")
+			tx, err := b.db.BeginTx(bg, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(expectPrompt(tx.Rollback)).To(MatchError(ourLimit))
 		})
 
 		It("does not hang a write", func() {
 			b := open(&fakeMySQL{stopReading: true}, "")
-			// More than the socket buffers hold, so the write itself blocks.
-			statement := "SELECT '" + strings.Repeat("x", 32<<20) + "'"
 			Expect(expectPrompt(func() error {
-				_, err := b.db.ExecContext(bg, statement)
+				_, err := b.db.ExecContext(bg, tooLong)
 				return err
 			})).To(HaveOccurred())
 		})
@@ -399,6 +440,12 @@ var _ = Describe("MySQL I/O limits", func() {
 			Expect(selectOne(b, ctx)).To(Succeed(), "reading a result")
 		})
 
+		It("is held to that deadline when it runs a statement prepared with it", func() {
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			Expect(execPrepared(open(&fakeMySQL{delay: slow}, ""), ctx)).To(Succeed())
+		})
+
 		It("reports the deadline when that is what ends it", func() {
 			b := open(&fakeMySQL{silentAt: "UPDATE"}, "")
 			Expect(expectPrompt(func() error { return exec(b, 2*requestTimeout) })).
@@ -411,8 +458,13 @@ var _ = Describe("MySQL I/O limits", func() {
 		})
 
 		It("is still held to a shorter writeTimeout given in the DSN", func() {
-			b := open(&fakeMySQL{delay: slow}, "&writeTimeout=1ns")
-			Expect(exec(b, roomy)).To(HaveOccurred())
+			b := open(&fakeMySQL{stopReading: true}, "&writeTimeout=100ms")
+			ctx, cancel := context.WithTimeout(bg, roomy)
+			defer cancel()
+			Expect(expectPrompt(func() error {
+				_, err := b.db.ExecContext(ctx, tooLong)
+				return err
+			})).To(MatchError(os.ErrDeadlineExceeded))
 		})
 	})
 
@@ -425,7 +477,6 @@ var _ = Describe("MySQL I/O limits", func() {
 
 	Describe("reporting a failed commit", func() {
 		unknown := ContainSubstring("may or may not have been saved")
-		ourLimit := ContainSubstring("no answer within 300ms (sql_request_timeout_sec)")
 
 		It("says that the outcome is unknown, and which limit ran out, when nothing came back", func() {
 			b := open(&fakeMySQL{silentAt: "COMMIT"}, "")
