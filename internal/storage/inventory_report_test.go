@@ -47,6 +47,10 @@ func (b failEntriesBackend) AppendEntry(context.Context, CertRecord, func([]byte
 	return nil
 }
 
+func (failEntriesBackend) RecordBySerial(context.Context, string) (CertRecord, error) {
+	return CertRecord{}, nil
+}
+
 func (b failEntriesBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
 }
@@ -96,6 +100,10 @@ func (b emptyEntriesBackend) EntriesWithHead(ctx context.Context) ([]InventoryEn
 
 func (emptyEntriesBackend) AppendEntry(context.Context, CertRecord, func([]byte) []byte) error {
 	return nil
+}
+
+func (emptyEntriesBackend) RecordBySerial(context.Context, string) (CertRecord, error) {
+	return CertRecord{}, nil
 }
 
 func (emptyEntriesBackend) LatestSerialForSubject(context.Context, string) (string, error) {

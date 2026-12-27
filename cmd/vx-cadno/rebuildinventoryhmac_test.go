@@ -143,6 +143,10 @@ func (refusedBlobBackend) AppendEntry(context.Context, storage.CertRecord, func(
 	return nil
 }
 
+func (refusedBlobBackend) RecordBySerial(context.Context, string) (storage.CertRecord, error) {
+	return storage.CertRecord{}, nil
+}
+
 func (refusedBlobBackend) LatestSerialForSubject(context.Context, string) (string, error) {
 	return "", nil
 }

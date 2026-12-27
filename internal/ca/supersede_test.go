@@ -422,8 +422,8 @@ var _ = Describe("Delayed supersession", func() {
 			Expect(err).NotTo(HaveOccurred(), "precondition: the first renewal succeeds")
 			replacement := parseCert(replacementPEM)
 
-			// Presenting the superseded certificate again. Renew retires the
-			// subject's *latest* serial, so an admitted call here would schedule
+			// Presenting the superseded certificate again. Renew also retires the
+			// subject's newest serial, so an admitted call here would schedule
 			// the live replacement for revocation as well as minting a successor
 			// for the displaced key.
 			csrPEM2, _ := buildCSR("node-o")

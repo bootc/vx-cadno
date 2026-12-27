@@ -87,7 +87,8 @@ var ErrRenewalCSR = errors.New("invalid renewal CSR")
 //     issueLeafLocked.
 //
 // The replaced certificate is retired exactly as the agent path with the same
-// body would retire it: a re-key always, a same-key reissue when
+// body would retire it: a re-key always, along with the newest one listed when
+// that is another (see replacedByRekey), and a same-key reissue when
 // RevokeOnAutoRenew is set. Retiring goes through supersedeReplaced, so the
 // server's SupersedeAfter decides whether that is now or after the overlap
 // window.
@@ -152,6 +153,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 				subject, stored.NotAfter.UTC().Format(time.RFC3339))
 		}
 		pubKey := stored.PublicKey
+		replaced := []string{serialHexStr(stored.SerialNumber)}
 		if csr != nil {
 			// SECURITY: see ErrRekeyAuthorised.
 			// NIST 800-53: AC-6 (Least Privilege)
@@ -160,6 +162,9 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 					"with the offline vx-cadno generate", ErrRekeyAuthorised, subject)
 			}
 			pubKey = csr.PublicKey
+			if replaced, err = c.replacedByRekey(ctx, subject, stored); err != nil {
+				return err
+			}
 		}
 
 		certPEM, err := func() ([]byte, error) {
@@ -188,9 +193,10 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 		}
 		// Best effort, as on both agent paths: supersedeReplaced counts the
 		// failure, and the renewal stands.
-		oldSerial := serialHexStr(stored.SerialNumber)
-		if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
-			slog.Warn("RenewStored: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
+		for _, oldSerial := range replaced {
+			if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
+				slog.Warn("RenewStored: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
+			}
 		}
 		return nil
 	})

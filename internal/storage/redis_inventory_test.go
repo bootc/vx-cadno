@@ -357,6 +357,29 @@ var _ = Describe("RedisInventoryAppendHeadGuard", func() {
 				"0007 2024-01-07T00:00:00UTC 2029-01-07T00:00:00UTC /node7\n"))
 	})
 
+	// The serial is free when the head is read, so the script's refusal could be
+	// of this append's own entry, sent twice. Here it is another certificate's.
+	It("refuses a serial that another replica takes after the head is read", func() {
+		ctx := context.Background()
+		svc, b, cli, stop := newRedisInventoryService()
+		defer stop()
+
+		other := NewWithBackend(newRedisBackend(cli, redisTestPrefix), "")
+		Expect(other.InitHMAC(ctx)).To(Succeed())
+		b.appendHeadHook = func() {
+			b.appendHeadHook = nil
+			Expect(other.AppendInventory(ctx,
+				"0006 2024-01-06T00:00:00UTC 2029-01-06T00:00:00UTC /theirs")).To(Succeed())
+		}
+
+		Expect(svc.AppendInventory(ctx, "0006 2024-01-06T00:00:00UTC 2029-01-06T00:00:00UTC /ours")).
+			To(MatchError(ErrDuplicateSerial))
+		got, err := svc.ReadInventory(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(got)).To(HaveSuffix("0006 2024-01-06T00:00:00UTC 2029-01-06T00:00:00UTC /theirs\n"))
+		Expect(string(got)).NotTo(ContainSubstring("/ours"))
+	})
+
 	It("gives up with a named error when the head never stops moving", func() {
 		ctx := context.Background()
 		svc, b, cli, stop := newRedisInventoryService()

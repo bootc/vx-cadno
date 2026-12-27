@@ -508,6 +508,31 @@ func (b *RedisBackend) LatestSerialForSubject(ctx context.Context, subject strin
 	return serial, nil
 }
 
+// RecordBySerial returns the entry the by-serial index names for serial.
+func (b *RedisBackend) RecordBySerial(ctx context.Context, serial string) (CertRecord, error) {
+	hget := func(sub, field string) (string, error) {
+		ctx, cancel := b.callCtx(ctx)
+		defer cancel()
+		v, err := b.client.HGet(ctx, b.invPhys(sub), field).Result()
+		if errors.Is(err, redis.Nil) {
+			return "", &fs.PathError{Op: "record-by-serial", Path: serial, Err: fs.ErrNotExist}
+		}
+		return v, err
+	}
+	seq, err := hget(redisInvSerialSub, serial)
+	if err != nil {
+		return CertRecord{}, err
+	}
+	if seq == serialAmbiguous {
+		return CertRecord{}, fmt.Errorf("%w: %s, more than once", ErrDuplicateSerial, serial)
+	}
+	rec, err := hget(redisInvEntriesSub, seq)
+	if err != nil {
+		return CertRecord{}, err
+	}
+	return decodeInventoryRecord([]byte(rec))
+}
+
 // EntriesForSubject returns every entry for subject in issuance order. The
 // by-subject index holds only the newest serial, so this reads the whole
 // inventory.
@@ -528,6 +553,11 @@ func (b *RedisBackend) EntriesForSubject(ctx context.Context, subject string) ([
 // concurrent appender — in this process or on another replica — can interfere.
 // A nil newHead means integrity is disabled: there is then nothing to compute
 // in Go, the script is the entire operation, and it cannot conflict.
+//
+// The client sends a script again by itself when the connection drops before
+// the reply, and the second run finds the entry the first one wrote. So a
+// duplicate that was not listed just before the script ran is checked: it is
+// this append's own entry if it is for the same certificate.
 func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead func(prev []byte) []byte) error {
 	b.appendMu.Lock()
 	defer b.appendMu.Unlock()
@@ -538,7 +568,7 @@ func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead 
 	}
 
 	for attempt := range redisMaxRetries {
-		prev, err := b.readHead(ctx)
+		prev, listed, err := b.readHeadForAppend(ctx, rec.Serial)
 		if err != nil {
 			return err
 		}
@@ -556,6 +586,9 @@ func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead 
 		case redisResultOK:
 			return nil
 		case redisResultDuplicate:
+			if !listed {
+				return confirmListed(ctx, b, rec)
+			}
 			return fmt.Errorf("%w: %s", ErrDuplicateSerial, rec.Serial)
 		case redisResultConflict:
 			// Another appender advanced the head between our read and our
@@ -567,26 +600,40 @@ func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead 
 			return fmt.Errorf("unexpected inventory append result %q", status)
 		}
 	}
-	return fmt.Errorf("inventory append failed: too many concurrent writers")
+	return errAppendContention
 }
 
-// readHead returns the stored integrity head's payload, or nil when no head is
-// stored yet.
-func (b *RedisBackend) readHead(ctx context.Context) ([]byte, error) {
+// readHeadForAppend returns the stored integrity head's payload, or nil when no
+// head is stored yet, and whether the inventory already lists serial. One round
+// trip reads both.
+func (b *RedisBackend) readHeadForAppend(ctx context.Context, serial string) (head []byte, listed bool, err error) {
 	ctx, cancel := b.callCtx(ctx)
 	defer cancel()
-	raw, err := b.client.Get(ctx, b.invPhys(redisInvHMACSub)).Bytes()
+	var (
+		headCmd   *redis.StringCmd
+		listedCmd *redis.BoolCmd
+	)
+	if _, err := b.client.Pipelined(ctx, func(p redis.Pipeliner) error {
+		headCmd = p.Get(ctx, b.invPhys(redisInvHMACSub))
+		listedCmd = p.HExists(ctx, b.invPhys(redisInvSerialSub), serial)
+		return nil
+	}); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, false, err
+	}
+	if listed, err = listedCmd.Result(); err != nil {
+		return nil, false, err
+	}
+	raw, err := headCmd.Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			return nil, nil
+			return nil, listed, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
-	_, head, err := decodeBlob(raw)
-	if err != nil {
-		return nil, fmt.Errorf("decoding inventory head: %w", err)
+	if _, head, err = decodeBlob(raw); err != nil {
+		return nil, false, fmt.Errorf("decoding inventory head: %w", err)
 	}
-	return head, nil
+	return head, listed, nil
 }
 
 // headArgs builds the four leading ARGV entries every chain-advancing script
@@ -616,9 +663,13 @@ func (b *RedisBackend) runInvScript(ctx context.Context, script *redis.Script, a
 // indices, and rewrites the integrity head — all in one script, so the entries
 // and the head are never observably out of sync and a prune either happens or
 // does not. The returned slice therefore only ever describes a completed
-// removal, which is the strongest form of the PruneEntries contract (etcd,
-// which cannot commit an arbitrary number of deletions atomically, takes the
-// weaker batched form the same contract permits).
+// removal (etcd, which cannot commit an arbitrary number of deletions
+// atomically, takes the weaker batched form the PruneEntries contract permits).
+//
+// A completed removal can go unreported, though, and without an error. When the
+// connection drops before the reply, the client sends the script again by
+// itself. The second run is refused, because the first moved the head, and the
+// retry below then finds nothing left to remove.
 //
 // One call removes at most redisPruneMaxPerCall entries, oldest first; matches
 // beyond that stay in the inventory, consistent and intact, for later calls.

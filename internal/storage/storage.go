@@ -434,16 +434,7 @@ func (s *StorageService) AppendInventoryRecord(ctx context.Context, entry string
 			// PruneInventory), not the caller's string.
 			newHead = func(prev []byte) []byte { return chainInventoryMAC(key, prev, canonical) }
 		}
-		if err := store.AppendEntry(ctx, rec, newHead); err != nil {
-			// The etcd and redis backends already wrap ErrDuplicateSerial
-			// themselves; SQL backends surface the dialect's unique-index
-			// violation instead and are translated here.
-			if !errors.Is(err, ErrDuplicateSerial) && isUniqueSerialViolation(err) {
-				return fmt.Errorf("%w: %s", ErrDuplicateSerial, parsed.Serial)
-			}
-			return err
-		}
-		return nil
+		return appendAndConfirm(ctx, store, rec, newHead)
 	}
 
 	// Blob backends have no native uniqueness constraint on serial, so scan the
@@ -500,6 +491,69 @@ func (s *StorageService) AppendInventoryRecord(ctx context.Context, entry string
 			// silently leave a mismatch behind.
 			return fmt.Errorf("updating inventory HMAC after append: %w", err)
 		}
+	}
+	return nil
+}
+
+// appendAndConfirm appends rec, and when the append fails finds out whether it
+// was made all the same: a server can save a change and the connection drop
+// before its reply arrives. Reported as a failure, that leaves a certificate
+// listed that nobody received (#906).
+//
+// It settles that by appending once more, rather than by reading, because the
+// first attempt can still be running on the server. The second waits behind it
+// or is refused by it, where a read could answer from before it. A refusal then
+// counts as success only if the entry listed is rec.
+//
+// Both attempts are inside ctx: the caller holds locks that other replicas wait
+// for. When the second fails too, the error says that the outcome is not known.
+func appendAndConfirm(ctx context.Context, store InventoryStore, rec CertRecord, newHead func(prev []byte) []byte) error {
+	first := appendRecord(ctx, store, rec, newHead)
+	if first == nil || errors.Is(first, ErrDuplicateSerial) || errors.Is(first, errAppendContention) {
+		return first
+	}
+	unknown := fmt.Errorf("writing serial %s to the inventory failed, and whether it was recorded is not known: %w",
+		rec.Serial, first)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w; there was no time to try again: %w", unknown, err)
+	}
+	second := appendRecord(ctx, store, rec, newHead)
+	if errors.Is(second, ErrDuplicateSerial) {
+		second = confirmListed(ctx, store, rec)
+	}
+	switch {
+	case second == nil:
+		slog.Warn("An inventory write failed, but the entry is recorded",
+			"serial", rec.Serial, "subject", rec.Subject, "error", first)
+		return nil
+	case errors.Is(second, ErrDuplicateSerial):
+		return second
+	}
+	return fmt.Errorf("%w; on trying again: %w", unknown, second)
+}
+
+// appendRecord is store.AppendEntry with a duplicate serial always reported as
+// ErrDuplicateSerial. The etcd and redis backends wrap that themselves; the SQL
+// backends surface the dialect's unique-index violation instead.
+func appendRecord(ctx context.Context, store InventoryStore, rec CertRecord, newHead func(prev []byte) []byte) error {
+	err := store.AppendEntry(ctx, rec, newHead)
+	if err != nil && !errors.Is(err, ErrDuplicateSerial) && isUniqueSerialViolation(err) {
+		return fmt.Errorf("%w: %s", ErrDuplicateSerial, rec.Serial)
+	}
+	return err
+}
+
+// confirmListed returns nil if the entry store lists under rec's serial is for
+// the same certificate, and ErrDuplicateSerial if it is for another one.
+func confirmListed(ctx context.Context, store InventoryStore, rec CertRecord) error {
+	listed, err := store.RecordBySerial(ctx, rec.Serial)
+	if err != nil {
+		return fmt.Errorf("reading back serial %s: %w", rec.Serial, err)
+	}
+	// An entry can lack a fingerprint, and is then judged on the rest.
+	if listed.InventoryEntry != rec.InventoryEntry ||
+		listed.Fingerprint != rec.Fingerprint && listed.Fingerprint != "" && rec.Fingerprint != "" {
+		return fmt.Errorf("%w: %s", ErrDuplicateSerial, rec.Serial)
 	}
 	return nil
 }
@@ -891,9 +945,11 @@ func firstUnparseableLine(data []byte) int {
 // rewriting the inventory and its integrity head together under the inventory
 // write lock. It returns the removed entries (in issuance order) so the caller
 // can act on them — drop their CRL revocations, invalidate caches, delete the
-// stored cert. The returned slice is authoritative even when err is non-nil:
-// any path that has durably removed entries before failing still returns
-// them, so the caller can finish cleaning up after them. A backend may bound
+// stored cert. Every entry returned is gone even when err is non-nil: a path
+// that has durably removed entries before failing still returns them, so the
+// caller can finish cleaning up after them. An entry can also be gone and not
+// be returned, with or without an error, when the server's reply was lost: a
+// caller that has to know asks Unlisted. A backend may bound
 // how much one call removes (see the PruneEntries contract); deferred matches
 // stay in the inventory for later calls. When nothing is removed the
 // inventory and head are left untouched and (nil, nil) is returned.
@@ -980,6 +1036,34 @@ func (s *StorageService) PruneInventory(ctx context.Context, keep func(Inventory
 		}
 	}
 	return removed, nil
+}
+
+// Unlisted returns those of entries that the inventory does not hold. A prune
+// that fails, or reports fewer entries than it was asked to remove, may have
+// removed them and lost the server's reply, and this is how its caller tells.
+//
+// It reads once, and a prune that the server is still working on is not seen.
+//
+// The inventory is not verified first. It is for entries the caller wanted
+// removed anyway.
+func (s *StorageService) Unlisted(ctx context.Context, entries []InventoryEntry) ([]InventoryEntry, error) {
+	s.inventoryMu.RLock()
+	defer s.inventoryMu.RUnlock()
+	current, err := s.inventoryEntriesLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[InventoryEntry]bool, len(current))
+	for _, e := range current {
+		listed[e] = true
+	}
+	var gone []InventoryEntry
+	for _, e := range entries {
+		if !listed[e] {
+			gone = append(gone, e)
+		}
+	}
+	return gone, nil
 }
 
 // --- Certificate index ---

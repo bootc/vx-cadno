@@ -261,7 +261,40 @@ func (b *EtcdBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead f
 			return err
 		}
 	}
-	return fmt.Errorf("inventory append failed: too many concurrent writers")
+	return errAppendContention
+}
+
+// RecordBySerial returns the entry the by-serial index names for serial.
+func (b *EtcdBackend) RecordBySerial(ctx context.Context, serial string) (CertRecord, error) {
+	get := func(key string) (*clientv3.GetResponse, error) {
+		ctx, cancel := b.callCtx(ctx)
+		defer cancel()
+		return b.client.Get(ctx, key)
+	}
+	notFound := &fs.PathError{Op: "record-by-serial", Path: serial, Err: fs.ErrNotExist}
+
+	resp, err := get(b.invPhys(etcdInvSerialSub + serial))
+	if err != nil {
+		return CertRecord{}, err
+	}
+	if len(resp.Kvs) == 0 {
+		return CertRecord{}, notFound
+	}
+	index := string(resp.Kvs[0].Value)
+	if index == serialAmbiguous {
+		return CertRecord{}, fmt.Errorf("%w: %s, more than once", ErrDuplicateSerial, serial)
+	}
+	seq, err := strconv.ParseUint(index, 10, 64)
+	if err != nil {
+		return CertRecord{}, fmt.Errorf("parsing by-serial index for %q: %w", serial, err)
+	}
+	if resp, err = get(b.entryPhys(seq)); err != nil {
+		return CertRecord{}, err
+	}
+	if len(resp.Kvs) == 0 {
+		return CertRecord{}, notFound
+	}
+	return decodeInventoryRecord(resp.Kvs[0].Value)
 }
 
 // Entries returns every inventory entry in issuance order.
@@ -341,8 +374,9 @@ func (b *EtcdBackend) EntriesForSubject(ctx context.Context, subject string) ([]
 //
 // Per the interface contract, the returned slice contains every entry that
 // was durably removed — accumulated across batches and retries, and returned
-// even alongside a non-nil error — so the caller's CRL/blob cleanup never
-// misses an entry that a partially-completed prune already deleted. One call
+// even alongside a non-nil error — so the caller's CRL/blob cleanup does not
+// miss an entry that a partially-completed prune already deleted. The exception
+// is a batch whose reply was lost, which the caller has to check for. One call
 // removes at most etcdPruneMaxBatchesPerCall batches' worth of entries;
 // matches beyond that stay in the inventory for later calls (the interface
 // contract permits bounding, and the periodic cleanup job converges).
@@ -817,7 +851,7 @@ func (b *EtcdBackend) appendInventoryLines(ctx context.Context, data []byte) err
 			return err
 		}
 	}
-	return fmt.Errorf("inventory append failed: too many concurrent writers")
+	return errAppendContention
 }
 
 // deleteInventory removes the presence marker and the whole decomposed

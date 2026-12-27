@@ -1980,3 +1980,28 @@ var _ = Describe("EtcdInventoryVerificationBesidePeerAppends", func() {
 		expectVerificationBesidePeerAppends(reader, writer)
 	})
 })
+
+var _ = Describe("Etcd lost replies", func() {
+	itSettlesLostReplies(func() lossyStore {
+		cli, stop := startEmbeddedEtcd()
+		DeferCleanup(stop)
+		const prefix = "/test-lost-replies"
+		server, err := url.Parse(cli.Endpoints()[0])
+		Expect(err).NotTo(HaveOccurred())
+		proxy := newLossyProxy(server.Host)
+		b, err := NewEtcdBackend(EtcdConfig{Endpoints: []string{proxy.addr}, KeyPrefix: prefix})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(b.Close)
+		return lossyStore{proxy: proxy, svc: readyInventory(b), direct: newBackend(cli, prefix),
+			appendMarks: []string{`"not_after"`}, pruneMarks: []string{"inventory/entries/"}}
+	})
+
+	It("refuses a serial that a legacy inventory lists twice", func() {
+		cli, stop := startEmbeddedEtcd()
+		defer stop()
+		const prefix = "/test-lost-replies"
+		_, err := cli.Put(context.Background(), prefix+"/inventory/by-serial/D1", serialAmbiguous)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(newBackend(cli, prefix).RecordBySerial(context.Background(), "D1")).Error().To(MatchError(ErrDuplicateSerial))
+	})
+})

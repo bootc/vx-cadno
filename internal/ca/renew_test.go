@@ -228,9 +228,9 @@ var _ = Describe("CA Renew", func() {
 
 	It("renews a subject with no prior certificate in storage or inventory", func() {
 		// Renew bypasses the pending-CSR queue, so it can issue even when
-		// storage holds nothing for the subject. This pins the hadOldCert=false
-		// branch: no inventory row means no serial to retire, so the
-		// revoke-the-predecessor step must be skipped rather than attempted.
+		// storage holds nothing for the subject. The certificate presented is
+		// still retired: it stays a working credential until it is on the CRL,
+		// whether or not the inventory lists it.
 		//
 		// The certificate is minted directly with the CA key rather than issued
 		// through Generate, precisely so no inventory row exists. Deleting the
@@ -254,6 +254,9 @@ var _ = Describe("CA Renew", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(parseCertPEM(storedPEM).SerialNumber.Sign()).To(Equal(1),
 			"stored renewed cert must carry a positive serial")
+
+		Expect(myCA.IsRevokedSerial(ctx, presented.SerialNumber)).To(BeTrue(), "the certificate presented must be retired")
+		Expect(myCA.SupersedeFailures()).To(BeZero())
 	})
 })
 

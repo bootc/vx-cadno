@@ -31,6 +31,8 @@ import (
 	"sync"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -460,4 +462,15 @@ var _ = Describe("MySQL calls longer than the request timeout", func() {
 		Expect(r.err).NotTo(HaveOccurred())
 		Expect(r.lock.Unlock()).To(Succeed())
 	}, SpecTimeout(30*time.Second))
+})
+
+var _ = Describe("MySQL lost replies", func() {
+	itSettlesLostReplies(func() lossyStore {
+		direct := newMySQLBackend()
+		cfg, err := mysqldriver.ParseDSN(mysqlDSNFromEnv())
+		Expect(err).NotTo(HaveOccurred())
+		proxy := newLossyProxy(cfg.Addr)
+		cfg.Addr = proxy.addr
+		return lossySQL(direct, proxy, SQLConfig{Dialect: SQLMySQL, DSN: cfg.FormatDSN()})
+	})
 })

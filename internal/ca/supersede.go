@@ -80,8 +80,8 @@ var ErrCertSuperseded = fmt.Errorf("%w: superseded and awaiting revocation", Err
 // that holder is whoever has the *previous* private key, which after a re-key is
 // exactly the party the renewal was meant to cut out; and on that path the
 // successor's issuance also schedules the legitimate current certificate for
-// revocation, because Renew retires the subject's latest serial rather than the
-// one presented.
+// revocation, because Renew retires the newest serial listed for the subject as
+// well as the one presented.
 //
 // Before delayed supersession existed the synchronous revoke closed all of
 // this: the predecessor was on the CRL by the time its replacement was stored.
@@ -234,10 +234,10 @@ func (c *CA) recordSuperseded(ctx context.Context, subject, serial string, after
 		c.supersedeFailures.Add(1)
 		return fmt.Errorf("malformed serial %q: %w", serial, nerr)
 	}
-	// Stored canonical, not as handed in. The two callers disagree about form:
-	// AutoRenew passes serialHexStr of the presented certificate, already
-	// canonical, while Renew passes LatestSerialForSubject, whose form depends
-	// on the backend: a structured backend returns the row's text as stored,
+	// Stored canonical, not as handed in. Callers disagree about form: most
+	// pass serialHexStr of a certificate, already canonical, while a renewal
+	// with a CSR can also pass LatestSerialForSubject, whose form depends on
+	// the backend: a structured backend returns the row's text as stored,
 	// which nothing guarantees is canonical (see storage.NormaliseSerial and
 	// the comment above SubjectForSerial).
 	//

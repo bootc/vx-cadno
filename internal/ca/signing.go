@@ -1646,11 +1646,12 @@ func (c *CA) DeleteRequest(ctx context.Context, subject string) error {
 // that. Its Common Name must still match subject (checked below, and by the
 // handler); anything else it asks for is ignored rather than refused, so a CSR
 // that repeats the certificate's own names and extensions renews like one that
-// carries none. The existing certificate
-// (if any) is replaced atomically under the per-subject distributed lock, and
-// retired once its successor is safely signed and stored: a CSR-based renewal
-// is a genuine re-key, so the old key/cert must not remain a valid credential
-// once the new one takes over.
+// carries none. The certificate presented is replaced atomically under the
+// per-subject distributed lock, and retired once its successor is safely signed
+// and stored: a CSR-based renewal is a genuine re-key, so the old key/cert must
+// not remain a valid credential once the new one takes over. The newest
+// certificate the inventory lists for subject is retired with it when that is
+// another one.
 //
 // "Retired" is immediate revocation unless CA.SupersedeAfter is set, in which
 // case the replaced serial is recorded for revocation that far in the future
@@ -1778,16 +1779,9 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 			return err
 		}
 
-		// Capture the serial of the certificate being replaced, if any, before
-		// signing overwrites the cert blob and appends a new inventory row —
-		// afterwards LatestSerialForSubject would resolve to the *new* serial,
-		// not the one being retired.
-		oldSerial, hadOldCert := "", false
-		switch s, err := c.Storage.LatestSerialForSubject(ctx, subject); {
-		case err == nil:
-			oldSerial, hadOldCert = s, true
-		case !errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("looking up existing certificate for %s: %w", subject, err)
+		replaced, err := c.replacedByRekey(ctx, subject, presentedCert)
+		if err != nil {
+			return err
 		}
 
 		// Sign the replacement while holding c.mu, releasing it via defer
@@ -1833,11 +1827,8 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 		}
 		out = certPEM
 
-		if !hadOldCert {
-			return nil
-		}
-		// Retire the certificate just replaced so its serial can no longer pass
-		// CRL/OCSP checks now that it is no longer the cert served for this
+		// Retire what was just replaced so that it can no longer pass CRL/OCSP
+		// checks now that it is no longer the cert served for this
 		// subject. With SupersedeAfter unset that is an immediate revocation,
 		// as it always was; with a delay configured the serial is recorded and
 		// the sweep revokes it later — see supersedeReplaced, and note that on
@@ -1847,14 +1838,36 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 		// Best-effort either way, unlike Clean's revoke: a failure
 		// here shouldn't undo the renewal the caller is waiting on.
 		// Lock ordering: subject-lock (held) -> CRL-lock -> c.mu, matching Clean.
-		if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
-			// The failure is already counted, into supersedeFailures on
-			// either path. Here we only note it and let the renewal stand.
-			slog.Warn("Renew: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
+		for _, oldSerial := range replaced {
+			if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
+				// The failure is already counted, into supersedeFailures on
+				// either path. Here we only note it and let the renewal stand.
+				slog.Warn("Renew: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
+			}
 		}
 		return nil
 	})
 	return out, err
+}
+
+// replacedByRekey returns the serials a renewal with a CSR retires: that of the
+// certificate being renewed and, when that is another one, of the newest listed
+// for subject. The two differ when a replacement was recorded but never reached
+// its holder, say (#906), and this renewal succeeds that one too.
+//
+// The caller must hold subject's lock, and ask before signing the replacement,
+// which is then the newest listed itself.
+func (c *CA) replacedByRekey(ctx context.Context, subject string, renewed *x509.Certificate) ([]string, error) {
+	replaced := []string{serialHexStr(renewed.SerialNumber)}
+	switch s, err := c.Storage.LatestSerialForSubject(ctx, subject); {
+	case err == nil:
+		if !sameSerial(s, renewed.SerialNumber) {
+			replaced = append(replaced, s)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("looking up existing certificate for %s: %w", subject, err)
+	}
+	return replaced, nil
 }
 
 // AutoRenew reissues a certificate for the same public key as presentedCert —
