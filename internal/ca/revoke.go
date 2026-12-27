@@ -184,8 +184,9 @@ func (r *subjectRevocation) warn(msg string, args ...any) {
 // IsRevokedSerial call on the authentication path. That is #197's finding about
 // the OCSP responder (see the comment in ocsp.go), reached by a different
 // route: there the expensive thing under the lock was a signature, here it is an
-// io.Writer nobody can bound. markCertRevokedIndex still warns under the locks,
-// but only when a storage write fails, which no request can bring about.
+// io.Writer nobody can bound. Two warnings are still written under the locks,
+// neither of which a request can bring about: markCertRevokedIndex's when a
+// storage write fails, and readSuperseded's when the stored list is corrupt.
 func (r *subjectRevocation) log(subject string) {
 	for _, err := range r.problems {
 		slog.Warn("Revoke: could not deal with every certificate for this subject",
@@ -327,8 +328,9 @@ func (c *CA) revokeSubject(ctx context.Context, subject string, certPEM []byte, 
 		if len(numbers) > 0 {
 			if err := c.revokeNumbersLocked(ctx, numbers, out); err != nil {
 				if len(pending) > 0 {
-					// Still on the list, so the sweep retries them.
 					c.supersedeFailures.Add(1)
+					out.warn("Revoke: could not retire the superseded certificates pending for this subject; "+
+						"the sweep will retry them", "serials", distinctSerials(pending), "error", err)
 				}
 				errs = append([]error{fmt.Errorf("revoking %s for subject %s: %w",
 					describeSerials(numbers), subject, err)}, errs...)
@@ -495,13 +497,18 @@ func (c *CA) revokeNumbersLocked(ctx context.Context, numbers []*big.Int, out *s
 // describeSerials names numbers in an error, so that RevokeSerial can be used
 // on them once the cause is fixed.
 func describeSerials(numbers []*big.Int) string {
+	return "serial " + strings.Join(distinctSerials(numbers), ", ")
+}
+
+// distinctSerials renders numbers as hex, each once.
+func distinctSerials(numbers []*big.Int) []string {
 	serials := make([]string, 0, len(numbers))
 	for _, n := range numbers {
 		if s := serialHexStr(n); !slices.Contains(serials, s) {
 			serials = append(serials, s)
 		}
 	}
-	return "serial " + strings.Join(serials, ", ")
+	return serials
 }
 
 // parseSerial parses a serial as the inventory or the pending-supersession list

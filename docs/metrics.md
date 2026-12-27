@@ -301,9 +301,9 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 > not read and a published chain it could not decode, since either stops the CRL
 > being amended and neither is a fetched URL's fault.
 >
-> On the revoke paths alone it also counts a malformed serial, an inventory entry
-> a clean could not add, or an inventory read that failed while resolving the
-> subject's serial:
+> On the revoke paths alone it also counts a malformed serial on the subject's
+> newest inventory entry, an inventory entry a clean could not add, or an
+> inventory read that failed while resolving the subject's serials:
 >
 > - On the filesystem backend that includes an **integrity MAC that no longer
 >   verifies**, since both revoke paths verify there. A tamper signal can
@@ -409,6 +409,8 @@ query, and `vx_cadno_crl_sync_failures_total` for why it is stuck.
 > - A revocation by name or a clean that could not read the *stored
 >   certificate*, which answers `503`.
 > - A malformed serial met by the cleanup job.
+> - A malformed serial on an older inventory entry, met by a revocation by name or
+>   a clean. The rest are revoked, and a warning names the serial.
 >
 > A CRL the *exporter* cannot read is a different matter. It is invisible here,
 > as it is to `vx_cadno_collector_scrape_success`: the exporter drops the CRL

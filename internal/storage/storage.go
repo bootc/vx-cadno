@@ -688,7 +688,11 @@ func (s *StorageService) EntriesForSubject(ctx context.Context, subject string) 
 		}
 		all, unparseable := parseInventoryBlobCounting(data)
 		if unparseable > 0 {
-			slog.Warn("Inventory contains unparseable lines", "count", unparseable)
+			// Only revocation lists a subject, and one of these could be a
+			// certificate it was asked to revoke.
+			slog.Warn("Inventory contains unparseable lines; a certificate listed on one is not revoked by name",
+				"subject", subject, "count", unparseable, "first_line", firstUnparseableLine(data),
+				"remedy", "correct the lines in inventory.txt, accept the change with 'vx-cadno rebuild-inventory-hmac', then repeat the revocation")
 		}
 		entries = entriesForSubject(all, subject)
 	}
@@ -866,6 +870,21 @@ func parseInventoryBlobCounting(data []byte) (entries []InventoryEntry, unparsea
 		unparseable++
 	}
 	return entries, unparseable
+}
+
+// firstUnparseableLine returns the number, counting from 1, of the first line
+// parseInventoryBlobCounting discards, or 0 if there is none. It is a pass of its
+// own because only a warning needs it.
+func firstUnparseableLine(data []byte) int {
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if _, ok := parseBlobInventoryEntry(line); !ok {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // PruneInventory removes every inventory entry for which keep returns false,

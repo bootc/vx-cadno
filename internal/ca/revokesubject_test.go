@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -322,6 +323,24 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 1))
 		serials, _ := onCRL()
 		Expect(serials).To(BeEmpty())
+	})
+
+	It("logs the superseded certificates it could not retire", func() {
+		older := generate(myCA, subject)
+		renew(older)
+		pending, err := json.Marshal([]pendingEntry{
+			{Serial: hex(older), Subject: subject, RevokeAt: time.Now().Add(time.Hour)},
+			{Serial: "AB", Subject: "elsewhere.example.com", RevokeAt: time.Now().Add(time.Hour)},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.SaveSuperseded(ctx, pending)).To(Succeed())
+		before := myCA.SupersedeFailures()
+
+		backend.failPut = storage.KeyCRL
+		Expect(myCA.Revoke(ctx, subject)).Error().To(HaveOccurred())
+		Expect(myCA.SupersedeFailures()).To(Equal(before + 1))
+		Expect(logs.String()).To(MatchRegexp(
+			`level=WARN msg="Revoke: could not retire the superseded certificates .*serials=\[` + hex(older) + `\] `))
 	})
 
 	Context("when the stored certificate is not among those listed", func() {
