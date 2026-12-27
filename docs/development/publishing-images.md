@@ -22,6 +22,12 @@ Dockerfile and tag suffix; the build and merge jobs both read it. The
 unsuffixed variant also carries an alias, `-distroless`: the merge job
 publishes each of its tags a second time with the alias appended.
 
+Every `Dockerfile.*` at the repository root must be one of those variants, named
+after the file's suffix. The Release workflow waits for an image tag ending in
+each suffix and compares its binaries, so a file with no published variant would
+stop the GitHub release ([identical binaries](releasing.md#identical-binaries)).
+`mage dev:check` refuses one.
+
 The Alpine and distroless bases are pinned by digest and Renovate refreshes the
 digests. For distroless that is the digest of its `nonroot` tag, the only kind
 of update it can offer: the Debian release is part of the image's name, so

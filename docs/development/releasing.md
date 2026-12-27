@@ -122,6 +122,37 @@ byte-identical and a published checksum keeps its meaning; with it unset the
 packages carry the build's own clock and no two builds agree
 ([how that is tested](design-notes.md#testing-that-packages-rebuild-identically)).
 
+### Identical binaries
+
+`vx-cadno` and `vx-cadno-ctl` are byte-for-byte the same in the tarball, the
+`.deb`, the `.rpm` and both images of an architecture, and the [install
+guide](../installing.md#comparing-the-binaries) tells operators how to check it.
+The packages take their binaries from the tarball. The images compile their own,
+so three things keep those the same:
+
+- **`mage dev:check`** fails if a `Dockerfile.*` builds with flags other than
+  `releaseBuildFlags` in `magefile.go`, or with a Go release other than
+  `go.mod`'s.
+- **CI's *Same binaries as the images* jobs** (in `packages.yml`) build every
+  artefact from one checkout, for both architectures, and compare the binaries
+  with
+  [`test/release/compare-binaries.sh`](../../test/release/compare-binaries.sh).
+- **The Release workflow's *Compare with the published images* job** runs the
+  same script on the artefacts it is about to publish and the images the tag
+  published. If it fails there is no GitHub release:
+  - **The images did not appear within 30 minutes.** Fix the Container images
+    run, then re-run Release's failed jobs. Its artefacts are kept for a day;
+    after that, re-run all of its jobs.
+  - **An image could not be pulled**, after a minute of retries. Re-run
+    Release's failed jobs.
+  - **The binaries differ.** The images are already public and a re-run builds
+    the same files, so the fix goes on `main` and out in a new version and tag.
+
+Go records `-trimpath` in a binary but, when that is set, not `-ldflags`. So
+`go version -m` can print the same for two binaries that differ, and only
+comparing the bytes shows it. The FIPS binaries are built with the same flags,
+but nothing compares them: no package or image carries them.
+
 The major-only container tag (`:1`, `:2`) is deliberately suppressed while the
 version is `v0.*`, because a `0.x` major carries no compatibility promise.
 
@@ -130,12 +161,14 @@ version is `v0.*`, because a `0.x` major carries no compatibility promise.
 Three workflows fire off the same tag push. None re-runs the CI suite — each
 starts with the shared verify gate described below, which checks that the
 commit already passed both CI and the container image builds on `main`.
-Release and Container images then run independently; the Helm chart build
-waits for the unsuffixed (distroless) image before publishing, so that a published chart can
-never name an image that does not exist.
+Container images then publishes on its own, and the other two wait for it. The
+Helm chart build waits for the unsuffixed (distroless) image before publishing,
+so that a published chart can never name an image that does not exist. Release
+waits for both images and compares their binaries with its own before publishing
+([Identical binaries](#identical-binaries)).
 
-Each workflow has its own gate, so one can fail while another publishes. The
-chart also needs the distroless image to exist:
+Each workflow has its own gate, so the images can be published while the GitHub
+release or the chart is not:
 
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': {
@@ -159,7 +192,7 @@ flowchart TD
   tag --> gate2{"Gate"}
   tag --> gate3{"Gate"}
   subgraph release["Release"]
-    gate1 --> build["Build archives and packages"] --> draft["Draft release, assets checked"] --> published["GitHub release published"]
+    gate1 --> build["Build archives and packages"] --> compare["Wait for the images, compare the binaries"] --> draft["Draft release, assets checked"] --> published["GitHub release published"]
   end
   subgraph images["Container images"]
     gate2 --> push["Build and push every image"] --> sign["Attest and sign"]
@@ -168,6 +201,7 @@ flowchart TD
     gate3 --> pack["Package the chart"] --> wait["Wait for the distroless image"] --> pushchart["Push, attest and sign the chart"]
   end
   push -.->|"image exists"| wait
+  push -.->|"images exist"| compare
   classDef sysA fill:#2f6dab,color:#ffffff,stroke:#7c8ba1
   classDef sysB fill:#1d7848,color:#ffffff,stroke:#7c8ba1
   classDef sysC fill:#7457b8,color:#ffffff,stroke:#7c8ba1
@@ -178,7 +212,7 @@ flowchart TD
 
 | Workflow | File | What it does on a `v*` tag |
 | --- | --- | --- |
-| **Release** | [`release.yml`](../../.github/workflows/release.yml) | Verifies the tag equals `"v" +` the `internal/version` constant, builds each variant on a runner native to its architecture (`mage build:distVariant`, no cross toolchain), verifies each built artefact (binaries execute, FIPS variants carry boringcrypto build info), generates each variant's SBOM pair, packages the non-FIPS variants as `.deb` and `.rpm` on a single runner, then aggregates the lot, generates `checksums.txt`, attests provenance over everything it lists, creates the GitHub release as a draft, checks that every name in `checksums.txt` is one of its assets, and only then publishes it |
+| **Release** | [`release.yml`](../../.github/workflows/release.yml) | Verifies the tag equals `"v" +` the `internal/version` constant, builds each variant on a runner native to its architecture (`mage build:distVariant`, no cross toolchain), verifies each built artefact (binaries execute, FIPS variants carry boringcrypto build info), generates each variant's SBOM pair, packages the non-FIPS variants as `.deb` and `.rpm` on a single runner, waits for the tag's images and checks that their binaries are the ones in the tarballs and packages, then aggregates the lot, generates `checksums.txt`, attests provenance over everything it lists, creates the GitHub release as a draft, checks that every name in `checksums.txt` is one of its assets, and only then publishes it |
 | **Container images** | [`container-images.yml`](../../.github/workflows/container-images.yml) | After the same verify gate, builds every image variant on native amd64 and arm64 runners, attests provenance and an SBOM pair per architecture, publishes multi-arch manifests, then attests and `cosign sign`s each published index. See [publishing container images](publishing-images.md) |
 | **Helm chart** | [`helm-chart.yml`](../../.github/workflows/helm-chart.yml) | After the same verify gate, packages `charts/vx-cadno`, waits for the tag's unsuffixed image to appear, pushes the chart to `ghcr.io/voxpupuli/vx-cadno-charts` as an OCI artefact, attests and signs it against the digest the push reported, then pulls it back to prove the reference resolves |
 
@@ -214,9 +248,10 @@ flowchart TD
 >   tag the new commit as in [Cutting the release](#cutting-the-release).
 > - **A scan that could not run**: exit status 1 with neither of those, such
 >   as vuln.go.dev or the module proxy unreachable. Re-run that workflow's
->   failed jobs, and the tag stays. Check that the other two workflows
->   published too: a transient failure in one gate does not stop the others,
->   and moving the tag now would rebuild a version that is partly out.
+>   failed jobs, and the tag stays: moving it now would rebuild a version that
+>   may be partly out. If it was the Container images workflow, the other two
+>   give up waiting for its images after a while, so once the images are
+>   published, re-run their failed jobs too. Check that all three published.
 >   For the full triage, see [testing.md](testing.md).
 >
 > (The artefact builds themselves are also exercised on every PR by CI's
@@ -403,10 +438,9 @@ $ gh run list --limit 5
 $ gh run watch <run-id>
 ```
 
-The release build takes a few minutes; the container build is the slowest of
-the three (four image builds plus two manifest merges). The chart build waits
-for the unsuffixed image before publishing, so it finishes shortly after the
-container build does.
+The container build (four image builds plus two manifest merges) takes a few
+minutes. The release and chart builds both wait for its images, so they finish
+shortly after it does.
 
 **Step 3: bump to a development version.** After the release is out, return
 `main` to a development version so builds from `main` stop identifying as the
@@ -567,4 +601,4 @@ composite actions or reusable workflows they call
 | --- | --- |
 | **`helm verify` has nothing to check.** | The chart is signed with cosign and carries SLSA provenance like everything else, but it is packaged without `helm package --sign`, so there is no `.prov` file for `helm push` to upload. Helm's own provenance mechanism is PGP: it wants a long-lived keyring, which is the thing Sigstore's short-lived certificates exist to avoid. Anyone whose tooling asserts specifically on `helm verify`, rather than on a cosign signature, is not served. |
 | **No package manager checks a signature on either format.** | The same gap in a second ecosystem, and it covers both packages rather than only the `.rpm`. The `.rpm` carries no rpm header signature, so a `gpgcheck=1` repository rejects it. The `.deb` is unverified too, for a different reason: `apt` checks a repository's `InRelease` index, and a release asset is not served from a repository — `apt install ./file.deb` and `dpkg -i` check nothing. Both carry the Sigstore bundle over `checksums.txt`, which neither tool can read, so that bundle is the only provenance check a downloader has. Signing rpm headers is [#256](https://github.com/voxpupuli/vx-cadno/issues/256). Nothing tracks a signed apt repository; [#257](https://github.com/voxpupuli/vx-cadno/issues/257) publishes the packages to a bucket but does not sign an index. See [verifying a release](#verifying-a-release). |
-| **Nothing installs the packages a release publishes.** | Tarballs are unpacked and their binaries executed by `verify-dist-artifact` before they are attested. The release's packages have no counterpart: they are built again from the tag and checksummed, attested and published without being installed. CI's *Packages* legs install packages built by the same `mage build:packages` from the same commit, on every pull request and on the push to `main` whose *CI success* the tag gate requires, so a packaging defect fails there before a tag. What they cannot see is the published bytes themselves, which is why the [rehearsal checklist](releasing/rehearsal.md#rehearsing-on-your-own-fork) still asks a maintainer to open one by hand. This gap is deliberate ([why](design-notes.md#installing-release-packages-before-publishing)). |
+| **Nothing installs the packages a release publishes.** | Tarballs are unpacked and their binaries executed by `verify-dist-artifact` before they are attested. The release's packages are built again from the tag, and published without being installed: all that is checked in them is that the two binaries are the tarball's ([identical binaries](#identical-binaries)). CI's *Packages* legs install packages built by the same `mage build:packages` from the same commit, on every pull request and on the push to `main` whose *CI success* the tag gate requires, so a packaging defect fails there before a tag. What they cannot see is the rest of the published package, which is why the [rehearsal checklist](releasing/rehearsal.md#rehearsing-on-your-own-fork) still asks a maintainer to open one by hand. This gap is deliberate ([why](design-notes.md#installing-release-packages-before-publishing)). |

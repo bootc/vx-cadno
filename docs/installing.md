@@ -148,6 +148,10 @@ $ tar xzf vx-cadno_${VERSION}_linux_amd64.tar.gz
 Releases up to 1.0.0-beta1 name their files `openvox-ca_*`, so use `openvox-ca`
 in place of `vx-cadno` in each file name.
 
+The binaries carry no symbol table or debug information, in the tarballs as in
+the packages and images. Panic traces still name every function and line. To
+inspect variables in a debugger, [build from source](#building-from-source).
+
 See [running under systemd](systemd.md) for the rest of a VM install.
 
 ## Building from source
@@ -251,6 +255,67 @@ $ cosign verify ghcr.io/voxpupuli/vx-cadno:${VERSION} \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     --certificate-identity-regexp '^https://github\.com/voxpupuli/vx-cadno/\.github/workflows/container-images\.yml@refs/tags/v'
 ```
+
+### Comparing the binaries
+
+`vx-cadno` and `vx-cadno-ctl` for an architecture are byte-for-byte the same
+files in a release's tarball, `.deb`, `.rpm` and container images, and the
+release is not published unless they are. To check that for
+yourself, download and verify the artefacts as above, then unpack the ones you want to
+compare. On a Linux host with Docker, `dpkg-deb`, `rpm2cpio` and `cpio`, for
+`amd64`:
+
+```console
+$ mkdir tarball deb rpm distroless alpine
+$ tar -xzf vx-cadno_${VERSION}_linux_amd64.tar.gz -C tarball
+$ dpkg-deb -x vx-cadno_*_amd64.deb deb
+$ rpm2cpio vx-cadno-*.x86_64.rpm | (cd rpm && cpio -idm)
+$ for image in distroless alpine; do
+    id=$(docker create --pull always --platform linux/amd64 ghcr.io/voxpupuli/vx-cadno:${VERSION}-${image})
+    docker cp ${id}:/usr/local/bin/. ${image}
+    docker rm ${id}
+  done
+$ sha256sum {tarball,deb/usr/bin,rpm/usr/bin,distroless,alpine}/vx-cadno
+$ sha256sum {tarball,deb/usr/bin,rpm/usr/bin,distroless,alpine}/vx-cadno-ctl
+```
+
+Each `sha256sum` prints the same hash on all five lines. For `arm64`, use
+`arm64` in place of `amd64` throughout and `aarch64` in place of `x86_64`. The
+comparison covers the two binaries, not the archives around them: each package
+and image adds files of its own. The FIPS tarballs hold different binaries, and
+have no package or image to compare with.
+
+Releases up to 1.0.0-beta1 are the exception: their images' binaries were built
+with different flags, and do not match the ones in the tarballs and packages.
+
+### Rebuilding the binaries
+
+You can also build the same binaries yourself, which shows that they came from
+the tagged source and nothing else. It needs `git` and Go 1.21 or newer, on any
+machine: the result does not depend on its operating system or architecture.
+These steps do not work for releases up to 1.0.0-beta1.
+
+```console
+$ git clone --depth 1 --branch v${VERSION} https://github.com/voxpupuli/vx-cadno.git source
+$ cd source
+$ export GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod)
+$ export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+$ go build -trimpath -ldflags="-s -w" -o ../rebuilt/ ./cmd/vx-cadno ./cmd/vx-cadno-ctl
+$ sha256sum ../rebuilt/*
+```
+
+The hashes match the ones above. If they do not, look at these first:
+
+- **The Go release.** `GOTOOLCHAIN` makes Go download and use the exact release
+  that built the binaries, because a newer one gives different files.
+- **The checkout.** Go records the tag, the commit and whether any file was
+  changed, so build an unmodified clone of the tag. A source archive without
+  `.git` gives different files.
+- **Your own Go settings.** Anything else that `go env -changed` lists, such as
+  `GOFLAGS` or `GOAMD64`, can change the result. Unset it.
+
+These steps do not cover the FIPS binaries, which are also linked by the build
+machine's C compiler.
 
 ### SBOMs
 

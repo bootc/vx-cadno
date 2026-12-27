@@ -107,10 +107,11 @@ Worth checking specifically:
     the same commit and judge them from the installed state, on every pull
     request and every push to `main` — but not these.
   - The release workflow builds its packages again and publishes them without
-    installing them, and unlike the tarballs, which `verify-dist-artifact`
-    unpacks and executes, they have no check of their own.
+    installing them. Its *Compare with the published images* job unpacks each
+    one, but checks only that the two binaries are there and are the tarball's.
 
-  So this is the only time anyone looks inside the bytes that are published:
+  So this is the only time anyone looks at the rest of what a published package
+  holds, such as its unit and file modes:
 
   ```console
   $ dpkg-deb -c vx-cadno_*_amd64.deb
@@ -131,6 +132,10 @@ Worth checking specifically:
   $ rpm -qp --qf '%{VERSION}-%{RELEASE}\n' vx-cadno-*.x86_64.rpm
   ```
 
+- **The Release run's *Compare with the published images* job** ends with
+  `ok: both binaries are identical in all 5` artefacts, once for amd64 and once
+  for arm64. Nothing before a tag compares the binaries with published images
+  ([why it matters](../releasing.md#identical-binaries)).
 - Each tarball contains both `vx-cadno` and `vx-cadno-ctl`, and both
   report the rehearsal version (with commit metadata) via `--version`.
 - Each tarball also contains `vx-cadno.service`, and `tar tvzf` shows it as
@@ -246,8 +251,11 @@ Worth checking specifically:
   ```console
   $ helm show chart oci://ghcr.io/<you>/<fork>-charts/vx-cadno --version 0.9.0-test1
   $ helm template vx-cadno oci://ghcr.io/<you>/<fork>-charts/vx-cadno \
-      --version 0.9.0-test1 | grep 'image:'
+      --version 0.9.0-test1 --set tls.existingSecret=x | grep 'image:'
   ```
+
+  `tls.existingSecret` can name anything: the chart refuses to render without a
+  certificate, and nothing is installed.
 
   The chart's `version` and `appVersion` should both be `0.9.0-test1`, and the
   rendered image reference `ghcr.io/voxpupuli/vx-cadno:0.9.0-test1`.
@@ -271,6 +279,13 @@ $ git branch -D release/v0.9.0-test1
 
 **Step 2: delete the image package versions.** The GHCR package versions have to
 be deleted separately, from the package's *Versions* page on GitHub, or by ID.
+Doing it by ID, here and in step 3, needs a `gh` token with the `read:packages`
+and `delete:packages` scopes, which `gh auth login` does not ask for:
+
+```console
+$ gh auth refresh --hostname github.com --scopes read:packages,delete:packages
+```
+
 List the IDs, with their tags:
 
 ```console
@@ -291,6 +306,13 @@ name:
 
 ```console
 $ gh api --method DELETE /user/packages/container/<fork-name>-charts%2Fvx-cadno/versions/<version-id>
+```
+
+**Step 4: take `delete:packages` off the token again**, if you added it in step
+2. It covers every package your account administers, not only the fork's:
+
+```console
+$ gh auth refresh --hostname github.com --remove-scopes delete:packages
 ```
 
 Deleting the rehearsal tags is not strictly necessary, but leaving them behind

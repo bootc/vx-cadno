@@ -3455,6 +3455,18 @@ func distArchiveFiles(bins []string) []archiveEntry {
 	return append(files, archiveEntry{name: distUnitFile, mode: 0644})
 }
 
+// releaseBuildFlags are the go build flags of every published binary, the
+// container images' included, so that a release's binaries are identical in the
+// tarball, the packages and the images (#364). Each Dockerfile spells them out
+// for itself, and verifyReleaseBuilds holds the two together.
+//
+// -trimpath keeps the builder's paths out of the binaries, so the result does
+// not depend on which machine built it. -s -w drop the symbol table and the
+// DWARF, about 30% of the file; panic traces do not need either. Go does not
+// record -ldflags in the build info of a -trimpath build, so `go version -m`
+// cannot show that two binaries differ in them: only comparing the bytes can.
+var releaseBuildFlags = []string{"-trimpath", "-ldflags=-s -w"}
+
 // buildDistVariant builds one variant's tarball into distDir and returns its
 // SHA-256 checksum. The artefact is named vx-cadno_VER_NAME.tar.gz and
 // contains both binaries plus the systemd unit.
@@ -3469,11 +3481,9 @@ func buildDistVariant(distDir, ver string, v distVariantSpec) (string, error) {
 	defer os.RemoveAll(tmpDir)
 
 	for _, cmd := range bins {
-		// -trimpath keeps builder paths out of the binaries so artefacts are
-		// reproducible across build machines.
-		if err := sh.RunWith(v.env, "go", "build", "-trimpath",
-			"-o", filepath.Join(tmpDir, cmd),
-			"./cmd/"+cmd); err != nil {
+		args := append([]string{"build"}, releaseBuildFlags...)
+		args = append(args, "-o", filepath.Join(tmpDir, cmd), "./cmd/"+cmd)
+		if err := sh.RunWith(v.env, "go", args...); err != nil {
 			return "", fmt.Errorf("build %s for %s: %w", cmd, v.name, err)
 		}
 	}
@@ -10887,6 +10897,22 @@ func (Dev) Check() error {
 	if err := verifyImageUIDs(); err != nil {
 		return err
 	}
+	fmt.Println("Checking the images build the binaries the release tarballs hold...")
+	if err := verifyReleaseBuilds(); err != nil {
+		return err
+	}
+	fmt.Println("Checking CI and the release compare the binaries of every artefact...")
+	if err := verifyBinaryComparison(); err != nil {
+		return err
+	}
+	fmt.Println("Checking the comparison covers every shipped binary...")
+	if err := verifyComparedBinaries(); err != nil {
+		return err
+	}
+	fmt.Println("Checking every Dockerfile has a published image for a release to compare...")
+	if err := verifyDockerfilesPublished(); err != nil {
+		return err
+	}
 	fmt.Println("Checking that every guard claiming dev:check is wired into it...")
 	if err := verifyDevCheckWiring(); err != nil {
 		return err
@@ -11740,6 +11766,299 @@ func symlinkAbove(dest, name string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// verifyReleaseBuilds asserts that the published images build their binaries as
+// the release tarballs are built: with releaseBuildFlags, and with the Go
+// release go.mod names, which is the one the Release workflow's setup-go
+// installs. Otherwise the same source gives a different binary in each (#364).
+//
+// packages.yml and release.yml compare the binaries themselves, which catches
+// any cause. This names these two, and needs no build to do it.
+//
+// Wired into dev:check with its own banner.
+func verifyReleaseBuilds() error {
+	paths, err := filepath.Glob("Dockerfile.*")
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return errors.New("no Dockerfile.* at the repository root, so there is no image build to check")
+	}
+	toolchain, err := goModToolchain("go.mod")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range paths {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if err := verifyReleaseBuildsIn(src, toolchain); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+var (
+	// dockerfileGoImageRE finds the golang base image's version. The digest
+	// that follows it decides what is pulled, which this cannot check.
+	dockerfileGoImageRE = regexp.MustCompile(`(?m)^FROM golang:([0-9][0-9A-Za-z.]*)\S* AS builder$`)
+	// dockerfileGoBuildRE finds each go build, capturing its flags and package.
+	dockerfileGoBuildRE = regexp.MustCompile(`\bgo build (.*?) ?-o \S+\s+\./cmd/([\w-]+)/?`)
+)
+
+// verifyReleaseBuildsIn is verifyReleaseBuilds over one Dockerfile's contents
+// and a GOTOOLCHAIN value.
+func verifyReleaseBuildsIn(src []byte, toolchain string) error {
+	dockerfile := string(withoutCommentLines(src))
+	var errs []error
+
+	from := dockerfileGoImageRE.FindAllStringSubmatch(dockerfile, -1)
+	switch {
+	case len(from) != 1:
+		errs = append(errs, fmt.Errorf("found %d golang builder stages matching %q, not one; if the stage was "+
+			"reshaped, teach verifyReleaseBuilds to find it", len(from), dockerfileGoImageRE))
+	case "go"+from[0][1] != toolchain:
+		errs = append(errs, fmt.Errorf("builds with golang:%s, but go.mod asks for %s, which builds the release "+
+			"tarballs; move them together, or the two hold different binaries", from[0][1], toolchain))
+	}
+
+	// As the shell passes them: a quoted flag is one argument.
+	want := make([]string, 0, len(releaseBuildFlags))
+	for _, f := range releaseBuildFlags {
+		if name, value, ok := strings.Cut(f, "="); ok {
+			f = name + `="` + value + `"`
+		}
+		want = append(want, f)
+	}
+	var built []string
+	for _, m := range dockerfileGoBuildRE.FindAllStringSubmatch(dockerfile, -1) {
+		built = append(built, m[2])
+		if got := strings.TrimSpace(m[1]); got != strings.Join(want, " ") {
+			errs = append(errs, fmt.Errorf("builds %s with %q, but releaseBuildFlags in magefile.go, which build "+
+				"the release tarballs, are %q", m[2], got, strings.Join(want, " ")))
+		}
+	}
+	if !slices.Equal(built, distBinaries()) || strings.Count(dockerfile, "go build") != len(built) {
+		errs = append(errs, fmt.Errorf("found go build lines for %v, not one each for %v; if they were reshaped, "+
+			"teach verifyReleaseBuilds to find them", built, distBinaries()))
+	}
+	return errors.Join(errs...)
+}
+
+// compareBinariesScript compares a release's binaries across its artefacts.
+const compareBinariesScript = "test/release/compare-binaries.sh"
+
+// verifyBinaryComparison asserts that both workflows that compare a release's
+// binaries still do: packages.yml on every pull request, and release.yml
+// before it publishes. Neither fails for want of the comparison, so dropping
+// one, narrowing it, or letting it fail unheeded would show nowhere (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyBinaryComparison() error {
+	var srcs [2][]byte
+	for i, name := range []string{"packages.yml", "release.yml"} {
+		src, err := os.ReadFile(filepath.Join(".github", "workflows", name))
+		if err != nil {
+			return err
+		}
+		srcs[i] = src
+	}
+	return verifyBinaryComparisonIn(srcs[0], srcs[1], packagedDistVariants())
+}
+
+// releaseCompareLoopRE finds the architectures release.yml's comparison loops
+// over.
+var releaseCompareLoopRE = regexp.MustCompile(`(?m)^\s*for arch in ([^;\n]+); do$`)
+
+// compareImagesUses are what makes a comparison cover every published image:
+// the loop that lists one per Dockerfile, and handing the script the whole
+// list.
+var compareImagesUses = []string{"for dockerfile in Dockerfile.*; do", `"${images[@]}"`}
+
+// verifyBinaryComparisonIn is verifyBinaryComparison over caller-supplied
+// workflow contents and packaged variants.
+func verifyBinaryComparisonIn(pkgSrc, relSrc []byte, packaged []distVariantSpec) error {
+	const job = "compare"
+	var want []string
+	for _, v := range packaged {
+		goarch, err := variantGOARCH(v)
+		if err != nil {
+			return err
+		}
+		want = append(want, goarch)
+	}
+	slices.Sort(want)
+
+	var matrix struct {
+		Jobs map[string]struct {
+			Strategy struct {
+				Matrix struct {
+					Include []struct {
+						Arch string `yaml:"arch"`
+					} `yaml:"include"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
+		} `yaml:"jobs"`
+	}
+	var pkg, rel aggregateWorkflowDoc
+	if err := errors.Join(yaml.Unmarshal(pkgSrc, &matrix), yaml.Unmarshal(pkgSrc, &pkg)); err != nil {
+		return fmt.Errorf("packages.yml: %w", err)
+	}
+	if err := yaml.Unmarshal(relSrc, &rel); err != nil {
+		return fmt.Errorf("release.yml: %w", err)
+	}
+
+	var errs []error
+	check := func(name string, src []byte, doc aggregateWorkflowDoc, archs func(script string) []string) {
+		script, err := workflowRunScripts(src, job)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			return
+		}
+		if !strings.Contains(script, compareBinariesScript) {
+			errs = append(errs, fmt.Errorf("%s: the %s job does not run %s, so nothing there checks that the "+
+				"release's binaries are the same in every artefact", name, job, compareBinariesScript))
+			return
+		}
+		for _, use := range compareImagesUses {
+			if !strings.Contains(script, use) {
+				errs = append(errs, fmt.Errorf("%s: the %s job does not contain %q, so it may leave out an image "+
+					"that is published", name, job, use))
+			}
+		}
+		compare := doc.Jobs[job]
+		conditional, heedless := compare.If != "", mayContinue(compare.ContinueOnError)
+		for _, step := range compare.Steps {
+			conditional = conditional || step.If != ""
+			heedless = heedless || mayContinue(step.ContinueOnError)
+		}
+		if conditional {
+			errs = append(errs, fmt.Errorf("%s: the %s job or one of its steps has an if:, so the comparison may "+
+				"be skipped", name, job))
+		}
+		if heedless {
+			errs = append(errs, fmt.Errorf("%s: the %s job or one of its steps sets continue-on-error, so binaries "+
+				"that differ would not fail it", name, job))
+		}
+		if got := slices.Sorted(slices.Values(archs(script))); !slices.Equal(got, want) {
+			errs = append(errs, fmt.Errorf("%s: the %s job compares architectures %v, but packagedDistVariants() "+
+				"in magefile.go is %v; update them together", name, job, got, want))
+		}
+	}
+	check("packages.yml", pkgSrc, pkg, func(string) []string {
+		var out []string
+		for _, inc := range matrix.Jobs[job].Strategy.Matrix.Include {
+			out = append(out, inc.Arch)
+		}
+		return out
+	})
+	check("release.yml", relSrc, rel, func(script string) []string {
+		m := releaseCompareLoopRE.FindStringSubmatch(script)
+		if m == nil {
+			return nil
+		}
+		return strings.Fields(m[1])
+	})
+
+	needs, err := jobNeeds(rel.Jobs["release"].Needs)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("release.yml: the release job's needs: %w", err))
+	} else if !slices.Contains(needs, job) {
+		errs = append(errs, fmt.Errorf("release.yml: the release job does not need the %s job, so it publishes "+
+			"whether or not the binaries match the images'", job))
+	}
+	if cond := rel.Jobs["release"].If; cond != "" {
+		errs = append(errs, fmt.Errorf("release.yml: the release job has condition %q, which can publish after a "+
+			"job it needs has failed", cond))
+	}
+	return errors.Join(errs...)
+}
+
+// comparedBinariesRE finds the binaries compare-binaries.sh compares.
+var comparedBinariesRE = regexp.MustCompile(`(?m)^binaries=\(([^)\n]*)\)$`)
+
+// verifyComparedBinaries asserts that compare-binaries.sh compares every
+// shipped binary. One it leaves out would be published uncompared, under a line
+// saying the binaries are identical (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyComparedBinaries() error {
+	script, err := os.ReadFile(compareBinariesScript)
+	if err != nil {
+		return err
+	}
+	return verifyComparedBinariesIn(script, distBinaries())
+}
+
+// verifyComparedBinariesIn is verifyComparedBinaries over a caller-supplied
+// script and list of shipped binaries.
+func verifyComparedBinariesIn(script []byte, shipped []string) error {
+	m := comparedBinariesRE.FindSubmatch(script)
+	if m == nil {
+		return fmt.Errorf("%s: no line matches %q; if its list of binaries was reshaped, teach "+
+			"verifyComparedBinaries to find it", compareBinariesScript, comparedBinariesRE)
+	}
+	if got := strings.Fields(string(m[1])); !slices.Equal(got, shipped) {
+		return fmt.Errorf("%s compares %v, but distBinaries() in magefile.go is %v; update them together",
+			compareBinariesScript, got, shipped)
+	}
+	return nil
+}
+
+// imageVariantsRE finds the JSON list of variants container-images.yml
+// publishes.
+var imageVariantsRE = regexp.MustCompile(`(?s)variants='(\[.*?\])'`)
+
+// verifyDockerfilesPublished asserts that the root Dockerfiles are the
+// published image variants, each named after its file's suffix. CI builds the
+// images it compares, so it passes without that, and the Release workflow then
+// waits on a tag for an image that is never published (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyDockerfilesPublished() error {
+	workflow, err := os.ReadFile(filepath.Join(".github", "workflows", "container-images.yml"))
+	if err != nil {
+		return err
+	}
+	dockerfiles, err := filepath.Glob("Dockerfile.*")
+	if err != nil {
+		return err
+	}
+	return verifyDockerfilesPublishedIn(workflow, dockerfiles)
+}
+
+// verifyDockerfilesPublishedIn is verifyDockerfilesPublished over a
+// caller-supplied workflow and list of Dockerfiles.
+func verifyDockerfilesPublishedIn(workflow []byte, dockerfiles []string) error {
+	m := imageVariantsRE.FindSubmatch(workflow)
+	if m == nil {
+		return fmt.Errorf("container-images.yml: nothing matches %q; if its list of variants was reshaped, "+
+			"teach verifyDockerfilesPublished to find it", imageVariantsRE)
+	}
+	var variants []struct{ Name, Dockerfile string }
+	if err := json.Unmarshal(m[1], &variants); err != nil {
+		return fmt.Errorf("container-images.yml: its list of variants: %w", err)
+	}
+	var errs []error
+	var published []string
+	for _, v := range variants {
+		published = append(published, v.Dockerfile)
+		if v.Dockerfile != "Dockerfile."+v.Name {
+			errs = append(errs, fmt.Errorf("container-images.yml: variant %q is built from %s, not Dockerfile.%s, "+
+				"so release.yml would look for its image under the wrong tag", v.Name, v.Dockerfile, v.Name))
+		}
+	}
+	slices.Sort(published)
+	if got := slices.Sorted(slices.Values(dockerfiles)); !slices.Equal(got, published) {
+		errs = append(errs, fmt.Errorf("the repository root holds %v, but container-images.yml publishes images "+
+			"from %v; release.yml waits for an image of each file at the root, so one with no variant stops the "+
+			"release", got, published))
+	}
+	return errors.Join(errs...)
 }
 
 // goModToolchainRE matches the two go.mod lines that name a toolchain.
