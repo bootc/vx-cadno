@@ -564,8 +564,7 @@ var _ = Describe("API answers when storage fails", func() {
 			})
 
 			Context("for a certificate that has no index row", func() {
-				// The state a crash between storing a certificate and recording
-				// it leaves. A loop of its own reads these.
+				// The state a lost inventory leaves. A loop of its own reads these.
 				dropRows := func() {
 					GinkgoHelper()
 					_, err := myCA.Storage.PruneInventory(ctx, func(storage.InventoryEntry) bool { return false })

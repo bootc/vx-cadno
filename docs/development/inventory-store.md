@@ -28,7 +28,9 @@ the **entire blob**, stored under `inventory_hmac` and keyed by `hmac_key`
 
 Despite being a blob, the inventory is used in only a few ways:
 
-1. **Append one entry** when a certificate is signed.
+1. **Append one entry** when a certificate is signed or imported, before the
+   certificate is stored. An interruption between the two then leaves an entry
+   without a certificate, never a certificate that is served and not listed.
 2. **Find a subject's latest serial**, or list all its entries during
    revocation — a full scan.
 3. **Build a serial → subject index** at startup for OCSP — a full scan, then

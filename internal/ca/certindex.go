@@ -248,7 +248,7 @@ func (c *CA) revokedSerialsLocked() map[string]time.Time {
 // stored PEM, reporting whether it did: one that is missing, or one lacking a
 // fingerprint in StatusFingerprintAlgorithms. The PEM must carry rec's
 // serial: a mismatch means the row does not describe the stored certificate
-// (e.g. a crash window between blob and inventory writes) and is left alone
+// (e.g. an issuance that wrote its row and could not store its certificate) and is left alone
 // rather than stamped with another certificate's fields.
 func (c *CA) backfillCertProjection(ctx context.Context, rec storage.CertRecord) bool {
 	certPEM, err := c.Storage.GetCert(ctx, rec.Subject)

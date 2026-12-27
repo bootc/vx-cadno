@@ -50,8 +50,6 @@ type lostReplyBackend struct {
 	loseAppends int
 	// failAppends is how many appends after those fail without being made.
 	failAppends int
-	// failDeletes makes deleting a certificate fail.
-	failDeletes bool
 	// prune, if set, stands in for PruneEntries, and gets the real one.
 	prune func(prune pruneFunc) ([]storage.InventoryEntry, error)
 	// failReads makes reads of the inventory fail once a prune has run.
@@ -77,13 +75,6 @@ func (b *lostReplyBackend) AppendEntry(ctx context.Context, rec storage.CertReco
 		return errLostReply
 	}
 	return err
-}
-
-func (b *lostReplyBackend) Delete(ctx context.Context, key string) error {
-	if b.failDeletes {
-		return errLostReply
-	}
-	return b.SQLBackend.Delete(ctx, key)
 }
 
 func (b *lostReplyBackend) PruneEntries(ctx context.Context, keep func(storage.InventoryEntry) bool,
@@ -339,18 +330,32 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 
 		BeforeEach(func() { certPEM = mint(0xF00D, name, time.Now().AddDate(1, 0, 0)) })
 
-		It("leaves a serial that cannot be imported again, and can be revoked", func() {
+		// loseEntry fails an import whose entry was recorded all the same.
+		loseEntry := func() {
+			GinkgoHelper()
 			backend.loseAppends, backend.failAppends = 1, 1
 			_, err := importCert()
 			Expect(err).To(MatchError(ContainSubstring("whether it was recorded is not known")))
 			Expect(backend.failAppends).To(BeZero(), "precondition: the second attempt failed")
 			Expect(store.HasCert(ctx, name)).To(BeFalse())
 			Expect(listed()).To(ConsistOf("F00D"))
+		}
 
-			Expect(importCert()).Error().To(MatchError(ca.ErrSerialExists))
-			Expect(store.HasCert(ctx, name)).To(BeFalse())
+		It("completes the import the next time if the entry was recorded", func() {
+			loseEntry()
+			result, err := importCert()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Imported).To(BeTrue())
+			Expect(store.HasCert(ctx, name)).To(BeTrue())
+			Expect(listed()).To(ConsistOf("F00D"), "no second entry")
+		})
+
+		It("leaves a serial that can be revoked, and then not imported", func() {
+			loseEntry()
 			Expect(myCA.Revoke(ctx, name)).To(BeTrue())
 			Expect(onCRL()).To(ConsistOf("F00D"))
+			Expect(importCert()).Error().To(MatchError(ca.ErrSerialExists))
+			Expect(store.HasCert(ctx, name)).To(BeFalse())
 		})
 
 		It("imports the certificate the next time if nothing was recorded", func() {
@@ -362,19 +367,6 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Imported).To(BeTrue())
 			Expect(listed()).To(ConsistOf("F00D"))
-		})
-
-		It("reports the certificate as already imported if it could not be deleted", func() {
-			backend.failAppends, backend.failDeletes = 2, true
-			Expect(importCert()).Error().To(MatchError(ContainSubstring("whether it was recorded is not known")))
-			Expect(logs.String()).To(ContainSubstring("Failed to roll back cert after inventory write failure"))
-			backend.failDeletes = false
-
-			result, err := importCert()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Imported).To(BeFalse())
-			Expect(store.HasCert(ctx, name)).To(BeTrue())
-			Expect(listed()).To(BeEmpty())
 		})
 	})
 

@@ -394,7 +394,7 @@ func (s *StorageService) AppendInventory(ctx context.Context, entry string) erro
 
 // AppendInventoryRecord is AppendInventory with an optional certificate-index
 // projection. Issuance paths (signing, import) pass the display fields
-// denormalised from the certificate they just stored; backends with the
+// denormalised from the certificate they are about to store; backends with the
 // CertIndex capability persist them on the new row (state "signed"), all
 // others ignore them. A nil proj records the entry without a projection,
 // which index readers treat as "fall back to the stored PEM".
@@ -477,7 +477,7 @@ func (s *StorageService) AppendInventoryRecord(ctx context.Context, entry string
 			// The line is already durably appended, but the stored HMAC now
 			// lags the inventory: the next verify would falsely report
 			// tampering. Surface the failure so the caller can react (e.g.
-			// roll back the just-written cert) rather than hiding it.
+			// issue nothing) rather than hiding it.
 			//
 			// We deliberately do not try to make the line-append and the
 			// HMAC-write a single atomic unit here (e.g. stage both in temp

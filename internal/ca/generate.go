@@ -346,27 +346,25 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 		certPEM, err := c.issueLeafLocked(ctx, subject,
 			pkix.Name{CommonName: subject}, key.Public(),
 			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL)
+		if err == nil || errors.Is(err, errRecordedNotStored) {
+			for _, g := range opts.AuthGrants {
+				// SECURITY: an authorisation grant is the most privileged thing this
+				// CA issues. Logged here rather than at the call site so it is
+				// recorded whoever reaches this seam, and immediately after
+				// issueLeafLocked rather than at the end of the closure so no later
+				// step can return early and lose the record. One that is in the
+				// inventory and could not be stored is recorded too.
+				// NIST 800-53: AC-6 (Least Privilege), AU-2 (Event Logging)
+				slog.Warn("Issued certificate carrying a Puppet authorisation extension",
+					audit.Event(audit.CertificateAuthGrantIssued),
+					"subject", subject, "grant", g.String())
+			}
+		}
 		if err != nil {
 			if replacing {
 				return c.replacementFailed(subject, err)
 			}
 			return err
-		}
-
-		for _, g := range opts.AuthGrants {
-			// SECURITY: an authorisation grant is the most privileged thing this
-			// CA issues. Logged here rather than at the call site so it is
-			// recorded whoever reaches this seam, and immediately after
-			// issueLeafLocked rather than at the end of the closure so no later
-			// step can return early and lose the record. By this point the
-			// certificate is signed, its serial allocated and its inventory row
-			// written; the SavePrivateKey rollback below deletes the certificate
-			// blob but neither the serial nor the row, so a grant logged only at
-			// the end would leave that issuance with no trace outside the DER.
-			// NIST 800-53: AC-6 (Least Privilege), AU-2 (Event Logging)
-			slog.Warn("Issued certificate carrying a Puppet authorisation extension",
-				audit.Event(audit.CertificateAuthGrantIssued),
-				"subject", subject, "grant", g.String())
 		}
 
 		if opts.RetainPrivateKeyInStorage {

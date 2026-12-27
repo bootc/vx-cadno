@@ -169,7 +169,7 @@ var _ = Describe("Collector over a certificate index", func() {
 			map[string]string{"subject": "cleaned-node"})).To(BeNil(), "a cleaned certificate is not live")
 	})
 
-	// The window between storing a certificate and writing its row. The
+	// The inventory was lost, or an issuance was interrupted before #921. The
 	// certificate is live, so leaving it out would hide its expiry.
 	It("reads the stored certificate for a subject the index has no row for", func() {
 		signCert("indexed-node")

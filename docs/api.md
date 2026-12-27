@@ -605,15 +605,11 @@ Once imported, the certificate is tracked exactly like a normally-issued one: it
 
 Conflict handling, in priority order:
 
-1. If the exact same certificate (same serial, byte-identical) is already the tracked certificate for the subject, the request succeeds as a no-op (`"imported": false` in the response).
-2. Otherwise, if the certificate's serial number is already tracked anywhere in the inventory (under this subject or another), the request is rejected with `409 Conflict`.
+1. If the exact same certificate (same serial, byte-identical) is already the tracked certificate for the subject, the request succeeds as a no-op (`"imported": false` in the response). If it is stored but missing from the inventory, the request adds the missing entry and answers `"imported": true`.
+2. Otherwise, if the certificate's serial number is already tracked anywhere in the inventory (under this subject or another), the request is rejected with `409 Conflict`. The exception is an import that did not finish, described below.
 3. Otherwise, if the subject already has an active (non-revoked) certificate, the request is rejected with `409 Conflict`. If the subject's existing certificate is revoked, it is evicted and the import proceeds.
 
-If an import fails because storage did not answer, its serial may have been recorded all the same. The log entry for the failure then says `whether it was recorded is not known`. vx-cadno tries to delete the certificate it had stored, but that can fail for the same reason, and is then logged as `Failed to roll back cert after inventory write failure`. Trying again shows what was left:
-
-- **`"imported": true`:** nothing was left, and the certificate is now imported.
-- **`409 Conflict` under rule 2:** the serial was recorded and the certificate was deleted. The import cannot be completed, and no certificate is stored for the subject. The certificate itself is still valid: an agent that holds it can renew it, which stores the new one, and it can be revoked as usual, by subject or by serial.
-- **`"imported": false`:** the certificate is still stored, but its serial may be missing from the inventory. If it is, and the name had no certificate before, `vx-cadno-ctl list --all` makes vx-cadno log `statuses: stored certificate has no index row` with the subject, on every backend except `filesystem`.
+An import writes the inventory entry first and then stores the certificate. If it fails because storage did not answer, send the same request again. That completes it and answers `"imported": true`, whether or not the first attempt recorded the entry, as long as no certificate is stored for the subject and the serial has not been revoked. The log entry for the failure says `whether it was recorded is not known`, or `import it again to finish` when only storing the certificate failed. If you do not want the certificate after all, revoke it by subject or by serial: that works if the entry was recorded, and answers `404` if it was not.
 
 Invalid certificates are rejected with `400 Bad Request`:
 

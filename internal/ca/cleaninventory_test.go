@@ -87,8 +87,8 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 		Expect(os.Remove(inventory)).To(Succeed())
 		Expect(os.Remove(filepath.Join(filepath.Dir(inventory), ".inventory.hmac"))).To(Succeed())
 	}
-	// forget drops one certificate's entry, as if vx-cadno had stopped between
-	// storing the certificate and recording it.
+	// forget drops one certificate's entry, as an interruption between storing a
+	// certificate and recording it could before #921.
 	forget := func(cert *x509.Certificate) {
 		GinkgoHelper()
 		dropped, err := store.PruneInventory(ctx, func(e storage.InventoryEntry) bool {

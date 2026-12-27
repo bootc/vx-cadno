@@ -1680,9 +1680,10 @@ func (s *Server) handleGetStatuses(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// The index reports the *intersection* of stored certificates and
-		// inventory rows, so a subject whose certificate was written and whose row
-		// was not -- the crash window between those two writes, which
-		// backfillCertProjection's own doc names -- is missing from it entirely.
+		// inventory rows, so a subject whose certificate is stored and whose row
+		// is missing -- because the inventory was lost, or because an issuance was
+		// interrupted before #921, when the certificate was written first -- is
+		// missing from it entirely.
 		// The scan branch lists that subject from the blobs, so without this the
 		// same endpoint answers differently by backend: the certificate vanishes,
 		// it never lands in seen, and the pending CSR is then reported as
