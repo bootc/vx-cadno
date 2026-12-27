@@ -61,8 +61,10 @@ an internal and on-disk-compatibility concern only.
   model](inventory-store/integrity.md#what-the-control-is) sets out. Fine while
   inventories are small; wasteful as they grow.
 - Lookups (revocation) scan the whole blob. Implementing `InventoryStore` for a
-  backend fixes uses 1–3 but not use 4: the by-serial lookup stays a scan there
-  too, for the normalisation reason above.
+  backend fixes uses 1 and 3, and the latest-serial half of use 2. Listing a
+  subject's entries is indexed on SQL alone: etcd and Redis read the whole
+  inventory for it. Use 4, the by-serial lookup, stays a scan on every backend,
+  for the normalisation reason above.
 - A SQL backend stores the entire history as one ever-growing row.
 
 ## Goal

@@ -113,6 +113,7 @@ those certificates. It could happen in either of these cases:
   kept that CA's revocations instead of yours, so check every certificate you
   revoked before you ran it.
 
+<a id="check-serials-against-the-crl"></a>
 Look for the serial of each such certificate in the published CRL. Do not rely
 on `list --all`, which can go on showing a lost revocation as `revoked` until
 openvox-ca or vx-cadno restarts:
@@ -130,7 +131,7 @@ inventory, which records every certificate issued with its name and dates:
 | Backend | Where the inventory is |
 | --- | --- |
 | filesystem | `inventory.txt` under the cadir |
-| SQLite, PostgreSQL, MySQL | the `serial`, `subject` and `not_before` columns of the `puppet_ca_inventory` table |
+| SQLite, PostgreSQL, MySQL | the `serial`, `subject`, `not_before` and `not_after` columns of the `puppet_ca_inventory` table |
 | etcd | `etcdctl get --prefix <etcd_key_prefix>/inventory/entries/` |
 | Redis | `redis-cli HVALS <redis_key_prefix>:inventory:entries` |
 
@@ -244,14 +245,29 @@ holds](api.md#what-a-revocation-by-subject-covers), as OpenVox Server does.
 
 - **Names you revoked or cleaned before upgrading can still have a valid
   certificate.** This is most likely with `revoke_on_auto_renew: false` or
-  `allow_duplicate_certs: true`, or if `openvox_ca_supersede_failures_total` was
+  `allow_duplicate_certs: true`, or if `openvoxca_supersede_failures_total` was
   ever above zero. After upgrading, run `vx-cadno-ctl revoke --certname <name>`
   again for each name that should have no access and has not been issued a new
   certificate since. It is safe to repeat, and it works after a clean, because
-  a clean leaves the inventory entries in place.
+  a clean leaves the inventory entries in place. Do not use `clean` for this: a
+  name with nothing left in storage is not found.
+- **For a name that has been issued a new certificate since, revoke the old ones
+  by serial.** `--certname` would revoke the new one too. Find the name's serials
+  in the inventory, leave out the certificate in use and any that has expired, and
+  look for the rest in the published CRL. [An earlier
+  section](#check-serials-against-the-crl) shows how to read the CRL, and where
+  each backend keeps the inventory. Run `vx-cadno-ctl revoke --serial <hex>` for
+  each one that is not on it.
 - **Do not use `--certname` to retire one certificate of several.** If a name
   has a certificate in use and an old one to retire, use `vx-cadno-ctl revoke
   --serial <hex>`.
+- **Cleaning a name that has only a pending request can now revoke
+  certificates.** It used to delete the request and nothing else. It now revokes
+  whatever the inventory still lists for the name first. If that fails, it answers
+  `503` and keeps the request, and the `VxCadnoCleanIncomplete` alert can fire. A
+  name that was never issued a certificate is cleaned as before. To reject a
+  request without revoking anything, use [`DELETE
+  /certificate_request/{subject}`](api.md#csr-management).
 - **Revoking a name now fails if its stored certificate cannot be read.** The
   certificates in the inventory are revoked, but the stored one could be another,
   still valid. Repeat the command once storage is healthy.
