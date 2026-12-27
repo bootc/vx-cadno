@@ -192,8 +192,10 @@ type ServerConfig struct {
 	// Background expired-certificate cleanup. Disabled by default: when enabled,
 	// a job periodically removes certificates that expired more than the
 	// retention grace period ago from the inventory and the CRL (and deletes
-	// their stored signed certificate). Safe to run on every replica: the work is
-	// serialised on the shared CRL lock, so only one replica prunes per cycle.
+	// their stored signed certificate). It can run on every replica: the inventory
+	// and CRL updates are serialised on the shared CRL lock. Deleting the stored
+	// certificate is not serialised with another process storing a new one for the
+	// same name (#913; see docs/development/locking/known-gaps.md).
 	EnableExpiredCertCleanup      bool `yaml:"enable_expired_cert_cleanup"`       // true = run the cleanup job
 	ExpiredCertRetentionSec       int  `yaml:"expired_cert_retention_sec"`        // grace period after NotAfter before removal; 0 = built-in default (30d)
 	ExpiredCertCleanupIntervalSec int  `yaml:"expired_cert_cleanup_interval_sec"` // how often to run; 0 = built-in default (24h)

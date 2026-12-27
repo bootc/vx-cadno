@@ -18,6 +18,7 @@
 package ca_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -26,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -409,6 +411,96 @@ var _ = Describe("CA CleanupExpiredCerts", func() {
 		inv := inventoryString()
 		Expect(inv).To(ContainSubstring("/CN=renewed-node"))
 		Expect(strings.Count(inv, "/CN=renewed-node")).To(Equal(1))
+	})
+
+	// The inventory entry is gone by the time the stored certificate is looked
+	// at, so one that is left behind wrongly stays until somebody removes it.
+	Describe("when crypto/x509 cannot parse the stored certificate", func() {
+		const subject = "mapped-node"
+
+		var logs *bytes.Buffer
+
+		BeforeEach(func() {
+			logs = &bytes.Buffer{}
+			orig := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+			DeferCleanup(func() { slog.SetDefault(orig) })
+		})
+
+		// expire lists serial for subject as long expired, and runs the cleanup.
+		expire := func(serial string) {
+			GinkgoHelper()
+			past := time.Now().Add(-3 * 365 * 24 * time.Hour)
+			Expect(store.AppendInventory(ctx, storage.FormatInventoryLine(serial,
+				past.Add(-time.Hour), past, subject))).To(Succeed())
+			Expect(myCA.CleanupExpiredCerts(ctx, time.Hour)).To(Equal(1))
+			Expect(inventoryNames(subject)).To(BeFalse())
+		}
+		submit := func() error {
+			GinkgoHelper()
+			csrPEM, err := testutil.GenerateCSR(subject)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = myCA.SaveRequest(ctx, subject, csrPEM)
+			return err
+		}
+
+		It("deletes the expired one, so that the subject can enrol again", func() {
+			Expect(store.SaveCert(ctx, subject, unparseableCert(subject))).To(Succeed())
+			Expect(submit()).NotTo(Succeed(), "precondition")
+
+			// Zero-padded, as only the number has to match.
+			expire("00ABC123")
+			Expect(store.HasCert(ctx, subject)).To(BeFalse())
+			Expect(logs.String()).NotTo(ContainSubstring("kept the stored certificate"))
+			Expect(submit()).To(Succeed())
+		})
+
+		DescribeTable("keeps",
+			func(stored func() []byte, serial, warning string) {
+				before := stored()
+				Expect(store.SaveCert(ctx, subject, before)).To(Succeed())
+
+				expire(serial)
+				Expect(store.GetCert(ctx, subject)).To(Equal(before))
+				if warning == "" {
+					Expect(logs.String()).NotTo(ContainSubstring("level=WARN"))
+				} else {
+					Expect(logs.String()).To(And(ContainSubstring(warning), ContainSubstring("subject="+subject)))
+				}
+			},
+			Entry("a newer one", func() []byte { return unparseableCert(subject) }, "DEF456", ""),
+			Entry("a file with no serial to read", func() []byte { return []byte("not a certificate\n") }, "ABC123",
+				`holds no readable serial to compare" subject=mapped-node serial=ABC123 key=cert/mapped-node remedy="remove this key from storage`),
+			Entry("it when the inventory's serial is malformed", func() []byte { return unparseableCert(subject) }, "XYZ",
+				`and stored certificate cleanup" serial=XYZ subject=mapped-node key=cert/mapped-node remedy="if every certificate issued to the subject has expired, clean`),
+		)
+
+		DescribeTable("logs what to do when storage fails to",
+			func(fault lookupFaultBackend, warning string) {
+				Expect(store.SaveCert(ctx, subject, unparseableCert(subject))).To(Succeed())
+				healthy := store
+				fault.Backend, fault.err = storage.NewFilesystemBackend(tmpDir), errors.New("simulated failure")
+				store = storage.NewWithBackend(&fault, filepath.Join(tmpDir, "private"))
+				myCA = ca.New(store, ca.AutosignConfig{Mode: "off"}, "puppet.test")
+				Expect(myCA.Init(ctx)).To(Succeed())
+
+				expire("ABC123")
+				Expect(healthy.HasCert(ctx, subject)).To(BeTrue())
+				Expect(logs.String()).To(And(ContainSubstring(warning+
+					`" subject=mapped-node serial=ABC123 key=cert/mapped-node error="simulated failure" remedy="if every certificate issued to the subject has expired, clean`),
+					// What a clean says of a certificate it cannot parse.
+					ContainSubstring("cannot be parsed, remove its key from storage by hand")))
+			},
+			Entry("read the certificate", lookupFaultBackend{key: storage.CertKey(subject)},
+				"kept the stored certificate, because it could not be read"),
+			Entry("delete it", lookupFaultBackend{deleteKey: storage.CertKey(subject)},
+				"failed to delete expired signed certificate"),
+		)
+
+		It("logs nothing when no certificate is stored", func() {
+			expire("ABC123")
+			Expect(logs.String()).NotTo(ContainSubstring("level=WARN"))
+		})
 	})
 })
 

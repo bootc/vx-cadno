@@ -276,8 +276,11 @@ ocsp_index_sync_interval_sec: 0  # how often to reload; 0 = built-in default (5m
 inventory_verify_interval_sec: 0  # how often to verify; 0 = built-in default (5m)
 # Background expired-certificate cleanup (opt-in). When enabled, a job removes
 # certificates that expired more than the retention grace period ago from the
-# inventory and the CRL, and deletes their stored signed certificate. Safe to run
-# on every replica (serialised on the shared CRL lock). It works in steps, and an
+# inventory and the CRL, and deletes their stored signed certificate. It can run
+# on every replica, as its inventory and CRL updates are serialised on the shared
+# CRL lock. One gap remains: a certificate that another replica stores for the
+# same name at the moment the expired one is deleted can be deleted in its place
+# (https://github.com/voxpupuli/vx-cadno/issues/913). It works in steps, and an
 # inventory past a size ceiling cannot be pruned; see "OCSP status across
 # replicas" below.
 enable_expired_cert_cleanup: false       # true = run the cleanup job

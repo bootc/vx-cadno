@@ -20,9 +20,9 @@ package ca
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"slices"
@@ -51,7 +51,9 @@ import (
 // it knows were removed even then, and withUnreported finds the ones whose
 // removal went unreported, so the CRL/blob cleanup below runs for both even when
 // the prune itself reports an error. An entry that cannot be time-parsed
-// is conservatively kept, never dropped.
+// is conservatively kept, never dropped. A renewal that another process stores
+// while a step is deleting the old certificate can still be lost (#913); see
+// locking/known-gaps.md.
 //
 // It works in steps of at most sweepStepEntries certificates, each a separate
 // acquisition of the CRL lock taken through withCRLLockYielding and held for at
@@ -181,8 +183,8 @@ func (c *CA) cleanupExpiredStep(parent context.Context, cutoff time.Time,
 		for _, e := range dropped {
 			n := new(big.Int)
 			if _, ok := n.SetString(e.Serial, 16); !ok {
-				slog.Warn("Cleanup: malformed serial in pruned inventory entry, skipping CRL/cache cleanup",
-					"serial", e.Serial, "subject", e.Subject)
+				slog.Warn("Cleanup: malformed serial in pruned inventory entry, skipping its CRL, cache and stored certificate cleanup",
+					"serial", e.Serial, "subject", e.Subject, "key", storage.CertKey(e.Subject), "remedy", leftBehindRemedy)
 				continue
 			}
 			key := serialHexStr(n)
@@ -274,34 +276,49 @@ func (c *CA) dropCRLEntriesLocked(ctx context.Context, removed map[string]*big.I
 	return c.signCRLLocked(ctx, stored, kept)
 }
 
+// leftBehindRemedy is logged when the cleanup may have left an expired
+// certificate in storage. It asks for the expiry of every certificate the
+// subject has to be checked first, because a clean revokes them all: the stored
+// one may be a renewal, and another may be in use.
+const leftBehindRemedy = "if every certificate issued to the subject has expired, clean the subject (vx-cadno-ctl clean) so that it can enrol again; " +
+	"if the clean fails because the certificate cannot be parsed, remove its key from storage by hand"
+
 // deleteStoredCertIfSerialMatches deletes the signed certificate stored for
-// subject only when its serial equals expectSerial (case-insensitive hex match
-// via serialHexStr). Failures are logged and swallowed: the inventory/CRL have
-// already been updated, and a leftover cert blob is harmless clutter the next
-// run will not retry (the inventory entry is gone). The caller must hold c.mu.
+// subject only when its serial, compared as a number, equals expectSerial.
+//
+// Failures are logged and swallowed, because the inventory and the CRL have
+// already been updated. The next run does not retry them, as the inventory entry
+// is gone, and with allow_duplicate_certs off a certificate left behind stops
+// the subject enrolling again. The caller must hold c.mu.
 func (c *CA) deleteStoredCertIfSerialMatches(ctx context.Context, subject, expectSerial string) {
-	certPEM, err := c.Storage.GetCert(ctx, subject)
-	if err != nil {
-		return // no stored cert (or unreadable); nothing to delete
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		return
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return
-	}
 	want := new(big.Int)
 	if _, ok := want.SetString(expectSerial, 16); !ok {
+		return // cleanupExpiredStep has warned about it
+	}
+	certPEM, err := c.Storage.GetCert(ctx, subject)
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	if serialHexStr(cert.SerialNumber) != serialHexStr(want) {
+	if err != nil {
+		slog.Warn("Cleanup: kept the stored certificate, because it could not be read",
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject), "error", err, "remedy", leftBehindRemedy)
+		return
+	}
+	// Not x509.ParseCertificate, which refuses some certificates that OpenVox
+	// Server signs (#912).
+	serial := SerialFromPEM(certPEM)
+	if serial == nil {
+		slog.Warn("Cleanup: kept the stored certificate, because it holds no readable serial to compare",
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject),
+			"remedy", "remove this key from storage by hand, or the subject may not be able to enrol again")
+		return
+	}
+	if serial.Cmp(want) != 0 {
 		// Subject was renewed since this entry was issued; keep the current cert.
 		return
 	}
 	if err := c.Storage.DeleteCert(ctx, subject); err != nil {
 		slog.Warn("Cleanup: failed to delete expired signed certificate",
-			"subject", subject, "serial", expectSerial, "error", err)
+			"subject", subject, "serial", expectSerial, "key", storage.CertKey(subject), "error", err, "remedy", leftBehindRemedy)
 	}
 }
