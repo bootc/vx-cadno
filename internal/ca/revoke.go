@@ -568,7 +568,7 @@ func (c *CA) storedCertSerial(ctx context.Context, subject string) (string, erro
 	if err != nil {
 		raw, rawErr := verifyRawCert(certPEM, c.CACert)
 		if rawErr != nil {
-			return "", fmt.Errorf("parsing stored certificate for %s: %w (reading its serial alone: %w)", subject, err, rawErr)
+			return "", fmt.Errorf("parsing stored certificate for %s: %w (verifying it as signed by the CA certificate: %w)", subject, err, rawErr)
 		}
 		return serialHexStr(raw.serial), nil
 	}

@@ -63,8 +63,11 @@ func SerialFromPEM(certPEM []byte) *big.Int {
 	return serial
 }
 
-// rawSignatureAlgorithms are the algorithms verifyRawCert accepts, by OID. SHA-1
-// is absent because CheckSignature, unlike CheckSignatureFrom, accepts it.
+// rawSignatureAlgorithms are the algorithms verifyRawCert accepts, by OID: RSA
+// and ECDSA with each hash that checkSignRequest in internal/signer lets the CA
+// key sign with. Keep the two in step: a certificate that crypto/x509 refuses to
+// parse cannot be cleaned if its algorithm is missing here. SHA-1 is absent
+// because CheckSignature, unlike CheckSignatureFrom, accepts it.
 var rawSignatureAlgorithms = map[string]x509.SignatureAlgorithm{
 	"1.2.840.113549.1.1.11": x509.SHA256WithRSA,
 	"1.2.840.113549.1.1.12": x509.SHA384WithRSA,

@@ -333,7 +333,16 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 
 		It("does not vouch for its serial when the CA certificate did not sign it", func() {
 			Expect(store.SaveCert(ctx, subject, foreignCert())).To(Succeed())
+
+			var buf bytes.Buffer
+			orig := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(orig)
+
 			Expect(myCA.RevokeSerial(ctx, "DEF456", false)).Error().To(MatchError(ca.ErrSerialStateUnknown))
+			// The error sends the operator to the log for the cause.
+			Expect(buf.String()).To(And(ContainSubstring("IPv4-mapped IPv6 address"),
+				ContainSubstring("verifying it as signed by the CA certificate: crypto/rsa: verification error")))
 			Expect(myCA.IsRevokedSerial(ctx, big.NewInt(0xDEF456))).To(BeFalse())
 		})
 	})
