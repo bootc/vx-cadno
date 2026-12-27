@@ -264,7 +264,9 @@ answer, however long vx-cadno would otherwise allow it: a wait for another
 replica's lock (up to a minute), a step of a schema migration
 (`sql_migration_timeout_sec`) and an ordinary operation
 (`sql_request_timeout_sec`). `read_timeout=10s`, for example, fails a start that
-queues for more than 10 seconds behind another replica's migration.
+queues for more than 10 seconds behind another replica's migration. A longer
+value does harm too: it replaces `sql_request_timeout_sec` as the limit on
+committing and on reading each row, described next.
 
 `sql_request_timeout_sec` also limits logging in to the database, committing,
 and reading each row of a result, even during a migration. Do not set it lower

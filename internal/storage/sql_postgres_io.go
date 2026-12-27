@@ -20,8 +20,10 @@ package storage
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -136,9 +138,15 @@ func waitPostgresAdvisoryLock(ctx context.Context, conn bun.Conn, key int64) err
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return ctx.Err()
 	}
-	// The connection's deadline is ctx's own, and can fire a moment before it.
-	if deadline, ok := ctx.Deadline(); err != nil && ok && !time.Now().Before(deadline) {
+	deadline, ok := ctx.Deadline()
+	switch {
+	case err != nil && ok && !time.Now().Before(deadline):
+		// The connection's deadline is ctx's own, and can fire a moment before it.
 		return context.DeadlineExceeded
+	case !ok && errors.Is(err, os.ErrDeadlineExceeded):
+		// Only "i/o timeout" otherwise, which reads like a network fault.
+		return fmt.Errorf("not granted within sql_request_timeout_sec (or a timeout set in the DSN); "+
+			"another vx-cadno or a migration probably holds it, or the database has stopped answering: %w", err)
 	}
 	return err
 }

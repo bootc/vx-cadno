@@ -337,11 +337,14 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			expectNothingKept()
 		})
 
-		It("stops after the request timeout when the caller has no deadline", func() {
-			Expect(expectPrompt(func() error {
+		It("stops after the request timeout when the caller has no deadline, and says so", func() {
+			err := expectPrompt(func() error {
 				_, err := b.AcquireLock(bg, "crl")
 				return err
-			})).To(MatchError(os.ErrDeadlineExceeded))
+			})
+			Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+			Expect(err).To(MatchError(And(ContainSubstring(`lock "crl"`), ContainSubstring("sql_request_timeout_sec"),
+				ContainSubstring("another vx-cadno or a migration probably holds it"))))
 			expectNothingKept()
 		})
 

@@ -175,7 +175,9 @@ as long as they are meant to: the migration timeout, and up to a minute for a
 lock.
 
 If you put `timeout` or `read_timeout` in the DSN to get round this, remove it. It
-[still caps every exchange](storage-backends/sql.md#postgresql-backend).
+[still caps every exchange](storage-backends/sql.md#postgresql-backend), and it
+replaces `sql_request_timeout_sec` as the limit on committing and on reading each
+row of a result.
 
 If you raised `sql_request_timeout_sec` above 10, that value now takes effect. If
 you set it below 10, it now also limits logging in to the database, committing,
