@@ -523,13 +523,19 @@ func appendAndConfirm(ctx context.Context, store InventoryStore, rec CertRecord,
 	}
 	switch {
 	case second == nil:
-		slog.Warn("An inventory write failed, but the entry is recorded",
-			"serial", rec.Serial, "subject", rec.Subject, "error", first)
+		warnRecordedAnyway(rec, first)
 		return nil
 	case errors.Is(second, ErrDuplicateSerial):
 		return second
 	}
 	return fmt.Errorf("%w; on trying again: %w", unknown, second)
+}
+
+// warnRecordedAnyway logs that rec is in the inventory although writing it failed
+// with err.
+func warnRecordedAnyway(rec CertRecord, err error) {
+	slog.Warn("An inventory write failed, but the entry is recorded",
+		"serial", rec.Serial, "subject", rec.Subject, "error", err)
 }
 
 // appendRecord is store.AppendEntry with a duplicate serial always reported as

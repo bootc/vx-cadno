@@ -587,7 +587,11 @@ func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead 
 			return nil
 		case redisResultDuplicate:
 			if !listed {
-				return confirmListed(ctx, b, rec)
+				if err := confirmListed(ctx, b, rec); err != nil {
+					return err
+				}
+				warnRecordedAnyway(rec, errRedisReplyLost)
+				return nil
 			}
 			return fmt.Errorf("%w: %s", ErrDuplicateSerial, rec.Serial)
 		case redisResultConflict:
@@ -602,6 +606,10 @@ func (b *RedisBackend) AppendEntry(ctx context.Context, rec CertRecord, newHead 
 	}
 	return errAppendContention
 }
+
+// errRedisReplyLost is what AppendEntry logs when the client sent the script
+// again by itself. The client does not pass on the error that made it do so.
+var errRedisReplyLost = errors.New("the reply was lost, and the client sent the write again")
 
 // readHeadForAppend returns the stored integrity head's payload, or nil when no
 // head is stored yet, and whether the inventory already lists serial. One round

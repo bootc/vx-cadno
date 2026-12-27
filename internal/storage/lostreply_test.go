@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,6 +176,7 @@ func itSettlesLostReplies(open func() lossyStore) {
 		ctx  = context.Background()
 		s    lossyStore
 		live func(serial string) bool
+		logs *bytes.Buffer
 	)
 
 	BeforeEach(func() {
@@ -190,6 +192,11 @@ func itSettlesLostReplies(open func() lossyStore) {
 			Expect(s.svc.AppendInventoryRecord(ctx, line, proj)).To(Succeed())
 		}
 		Expect(s.svc.PruneInventory(ctx, keepNotSerial("A1"))).To(HaveLen(1))
+
+		logs = &bytes.Buffer{}
+		orig := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+		DeferCleanup(slog.SetDefault, orig)
 	})
 
 	It("reports an append that was made as made", func() {
@@ -201,6 +208,9 @@ func itSettlesLostReplies(open func() lossyStore) {
 		entries, err := s.svc.InventoryEntries(ctx) // verifies the chain
 		Expect(err).NotTo(HaveOccurred())
 		Expect(entries).To(HaveLen(2), "recorded once")
+		// However it was recovered, or nobody learns that replies are being lost.
+		Expect(strings.Count(logs.String(), "An inventory write failed, but the entry is recorded")).To(Equal(1), logs.String())
+		Expect(logs.String()).To(ContainSubstring("serial=B1 subject=node error="))
 	})
 
 	It("still refuses the serial of another certificate, and of the same one again", func() {
@@ -211,10 +221,15 @@ func itSettlesLostReplies(open func() lossyStore) {
 	})
 
 	It("can tell that a prune was made", func() {
+		// Only a definite answer will do: a read that failed says nothing.
+		gone := func(serial string) bool {
+			_, err := s.direct.RecordBySerial(ctx, serial)
+			return errors.Is(err, fs.ErrNotExist)
+		}
 		asked := []InventoryEntry{}
 		removed, err := s.svc.PruneInventory(ctx, func(e InventoryEntry) bool {
 			if len(asked) == 0 {
-				s.proxy.loseReply(func() bool { return !live("A2") }, s.pruneMarks...)
+				s.proxy.loseReply(func() bool { return gone("A2") }, s.pruneMarks...)
 			}
 			asked = append(asked, e)
 			return false
@@ -395,6 +410,17 @@ var _ = Describe("An inventory append that fails", func() {
 			return errDrop
 		}}
 		Expect(add()).To(Succeed())
+	})
+
+	It("recognises its entry when only the one listed has a fingerprint", func() {
+		b.faults = []func(func() error) error{func(func() error) error {
+			rec, ok := parseInventoryEntry("E1 2024-01-01T00:00:00UTC 2029-01-01T00:00:00UTC /node")
+			Expect(ok).To(BeTrue())
+			Expect(b.SQLBackend.AppendEntry(ctx, CertRecord{InventoryEntry: rec,
+				CertProjection: CertProjection{Fingerprint: "AA:E1"}}, nil)).To(Succeed())
+			return errDrop
+		}}
+		Expect(svc.AppendInventory(ctx, "E1 2024-01-01T00:00:00UTC 2029-01-01T00:00:00UTC /node")).To(Succeed())
 	})
 
 	It("recognises its entry when neither has a fingerprint", func() {

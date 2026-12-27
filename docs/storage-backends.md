@@ -46,6 +46,13 @@ recovers automatically if one crashes, with nothing to configure. The CRL an
 agent downloads is served straight from storage, so it is current on whichever
 replica answers.
 
+A storage server can save a change and the connection drop before its reply
+arrives. When a write to the inventory fails that way, vx-cadno tries it once
+more and checks what was recorded. If the certificate is there, the request
+carries on and vx-cadno logs `An inventory write failed, but the entry is
+recorded`. That needs no action, but if it keeps happening, look at the
+connection to the storage server.
+
 What is not instant is a replica's *own* revocation verdicts: the client
 certificates it will accept, the OCSP responses it signs, and the `revoked`
 state that `certificate_status` and `certificate_statuses` report. Those are
