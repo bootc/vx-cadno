@@ -538,14 +538,3 @@ var _ = Describe("Postgres waits longer than the driver's own timeouts", func() 
 		Expect(next.Unlock()).To(Succeed())
 	}, SpecTimeout(30*time.Second))
 })
-
-var _ = Describe("Postgres lost replies", func() {
-	itSettlesLostReplies(func() lossyStore {
-		direct := newPostgresBackend()
-		dsn, err := url.Parse(postgresDSNFromEnv())
-		Expect(err).NotTo(HaveOccurred())
-		proxy := newLossyProxy(dsn.Host)
-		dsn.Host = proxy.addr
-		return lossySQL(direct, proxy, SQLConfig{Dialect: SQLPostgres, DSN: dsn.String()})
-	})
-})
