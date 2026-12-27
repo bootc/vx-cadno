@@ -251,8 +251,11 @@ Worth checking specifically:
   ```console
   $ helm show chart oci://ghcr.io/<you>/<fork>-charts/vx-cadno --version 0.9.0-test1
   $ helm template vx-cadno oci://ghcr.io/<you>/<fork>-charts/vx-cadno \
-      --version 0.9.0-test1 | grep 'image:'
+      --version 0.9.0-test1 --set tls.existingSecret=x | grep 'image:'
   ```
+
+  `tls.existingSecret` can name anything: the chart refuses to render without a
+  certificate, and nothing is installed.
 
   The chart's `version` and `appVersion` should both be `0.9.0-test1`, and the
   rendered image reference `ghcr.io/voxpupuli/vx-cadno:0.9.0-test1`.
@@ -276,6 +279,13 @@ $ git branch -D release/v0.9.0-test1
 
 **Step 2: delete the image package versions.** The GHCR package versions have to
 be deleted separately, from the package's *Versions* page on GitHub, or by ID.
+Doing it by ID, here and in step 3, needs a `gh` token with the `read:packages`
+and `delete:packages` scopes, which `gh auth login` does not ask for:
+
+```console
+$ gh auth refresh --hostname github.com --scopes read:packages,delete:packages
+```
+
 List the IDs, with their tags:
 
 ```console
