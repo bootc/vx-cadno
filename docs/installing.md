@@ -126,6 +126,11 @@ downloaded](#verifying-what-you-downloaded)). Every archive
 contains both binaries (`vx-cadno`, `vx-cadno-ctl`) and the systemd unit
 `vx-cadno.service`.
 
+**The `_fips` builds are experimental**, and we plan to [change how they are
+built](https://github.com/voxpupuli/vx-cadno/issues/329). FIPS-enabled does not mean
+FIPS-certified: vx-cadno has no certification. Running one of these builds does not
+put the host in FIPS mode, or make a deployment compliant by itself.
+
 Asset names carry the release version, so set `VERSION` to the release you
 want and download by tag. The first command below asks the GitHub API for the newest
 final release through the GitHub CLI, which must be signed in

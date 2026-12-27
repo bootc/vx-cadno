@@ -419,7 +419,7 @@ missing one fails with nothing in `dist/` rather than leaving a partial set.
 all four release tarballs including the two FIPS ones, which need a cgo cross
 toolchain the packages never use.
 
-They land in `dist/`, one `.deb` and one `.rpm` per non-FIPS architecture. A FIPS deployment uses the `_fips` tarball and the unit it ships; the packages carry the pure-Go build only.
+They land in `dist/`, one `.deb` and one `.rpm` per non-FIPS architecture. A FIPS deployment uses the [`_fips` tarball](installing.md#release-tarballs) and the unit it ships; the packages carry the pure-Go build only.
 
 ### The packages listen on 8141
 

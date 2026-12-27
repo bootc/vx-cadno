@@ -131,7 +131,7 @@ Next, [install it](docs/installing.md) and
 - [Container images](docs/container-images.md), a [Helm chart](docs/helm-chart.md), and `.deb` and `.rpm` packages with a hardened [systemd unit](docs/systemd.md).
 - [Prometheus metrics](docs/metrics.md) and alerts, and [health checks](docs/container-images.md#health-check).
 - The CA certificate and CRL copied to [Kubernetes Secrets and ConfigMaps](docs/kubernetes-export.md) or to [local files](docs/file-export.md).
-- [Configuration reload](docs/configuration.md#reloading-configuration) without dropping connections, and a FIPS build.
+- [Configuration reload](docs/configuration.md#reloading-configuration) without dropping connections, and an experimental [FIPS build](docs/installing.md#release-tarballs).
 
 <a id="local-demo-plain-http-on-loopback-auto-bootstrap-ca"></a>
 <a id="https-with-mtls"></a>
