@@ -48,6 +48,10 @@ type lostReplyBackend struct {
 	*storage.SQLBackend
 	// loseAppends is how many of the next appends get no reply.
 	loseAppends int
+	// failAppends is how many appends after those fail without being made.
+	failAppends int
+	// failDeletes makes deleting a certificate fail.
+	failDeletes bool
 	// prune, if set, stands in for PruneEntries, and gets the real one.
 	prune func(prune pruneFunc) ([]storage.InventoryEntry, error)
 	// failReads makes reads of the inventory fail once a prune has run.
@@ -62,6 +66,10 @@ type lostReplyBackend struct {
 type pruneFunc func(spare ...string) []storage.InventoryEntry
 
 func (b *lostReplyBackend) AppendEntry(ctx context.Context, rec storage.CertRecord, newHead func([]byte) []byte) error {
+	if b.loseAppends == 0 && b.failAppends > 0 {
+		b.failAppends--
+		return errLostReply
+	}
 	err := b.SQLBackend.AppendEntry(ctx, rec, newHead)
 	if b.loseAppends > 0 {
 		b.loseAppends--
@@ -69,6 +77,13 @@ func (b *lostReplyBackend) AppendEntry(ctx context.Context, rec storage.CertReco
 		return errLostReply
 	}
 	return err
+}
+
+func (b *lostReplyBackend) Delete(ctx context.Context, key string) error {
+	if b.failDeletes {
+		return errLostReply
+	}
+	return b.SQLBackend.Delete(ctx, key)
 }
 
 func (b *lostReplyBackend) PruneEntries(ctx context.Context, keep func(storage.InventoryEntry) bool,
@@ -243,6 +258,17 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 			Expect(myCA.SupersedeFailures()).To(Equal(failures + 1))
 			Expect(logs.String()).To(ContainSubstring("Renew: failed to retire replaced certificate"))
 		})
+
+		It("stops when the newest certificate cannot be looked up", func() {
+			first := generate(subject)
+			csrPEM, err := testutil.GenerateCSR(subject)
+			Expect(err).NotTo(HaveOccurred())
+			backend.failLatest = true
+			_, err = myCA.Renew(ctx, subject, csrPEM, first)
+			Expect(err).To(MatchError(errLostReply))
+			Expect(listed()).To(Equal([]string{hex(first)}), "nothing may be issued")
+			Expect(onCRL()).To(BeEmpty())
+		})
 	})
 
 	// An operator's renewal retires what an agent's with the same body does.
@@ -259,6 +285,20 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 			Expect(err).NotTo(HaveOccurred())
 			renewStored(csrPEM)
 			Expect(onCRL()).To(ConsistOf(hex(first), "BEEF"))
+		})
+
+		It("retires the other when one cannot be retired", func() {
+			generate(subject)
+			list("BEEF")
+			csrPEM, err := testutil.GenerateCSR(subject)
+			Expect(err).NotTo(HaveOccurred())
+			failures := myCA.SupersedeFailures()
+			backend.failCRLPuts = 1
+			renewStored(csrPEM)
+			Expect(backend.failCRLPuts).To(BeZero(), "precondition: a CRL write failed")
+			Expect(onCRL()).To(ContainElement("BEEF"))
+			Expect(myCA.SupersedeFailures()).To(Equal(failures + 1))
+			Expect(logs.String()).To(ContainSubstring("RenewStored: failed to retire replaced certificate"))
 		})
 
 		It("is left as it is by one without, which retires the stored certificate", func() {
@@ -289,6 +329,53 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 		Expect(backend.loseAppends).To(BeZero(), "precondition: a reply was lost")
 		Expect(listed()).To(ConsistOf("F00D"))
 		Expect(store.HasCert(ctx, "imported.example.com")).To(BeTrue())
+	})
+
+	// docs/api.md tells an operator what each of these leaves.
+	Describe("during an import that then fails", func() {
+		const name = "imported.example.com"
+		var certPEM []byte
+		importCert := func() (*ca.ImportResult, error) { return myCA.ImportCertificate(ctx, name, certPEM) }
+
+		BeforeEach(func() { certPEM = mint(0xF00D, name, time.Now().AddDate(1, 0, 0)) })
+
+		It("leaves a serial that cannot be imported again, and can be revoked", func() {
+			backend.loseAppends, backend.failAppends = 1, 1
+			_, err := importCert()
+			Expect(err).To(MatchError(ContainSubstring("whether it was recorded is not known")))
+			Expect(backend.failAppends).To(BeZero(), "precondition: the second attempt failed")
+			Expect(store.HasCert(ctx, name)).To(BeFalse())
+			Expect(listed()).To(ConsistOf("F00D"))
+
+			Expect(importCert()).Error().To(MatchError(ca.ErrSerialExists))
+			Expect(store.HasCert(ctx, name)).To(BeFalse())
+			Expect(myCA.Revoke(ctx, name)).To(BeTrue())
+			Expect(onCRL()).To(ConsistOf("F00D"))
+		})
+
+		It("imports the certificate the next time if nothing was recorded", func() {
+			backend.failAppends = 2
+			Expect(importCert()).Error().To(MatchError(ContainSubstring("whether it was recorded is not known")))
+			Expect(listed()).To(BeEmpty())
+
+			result, err := importCert()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Imported).To(BeTrue())
+			Expect(listed()).To(ConsistOf("F00D"))
+		})
+
+		It("reports the certificate as already imported if it could not be deleted", func() {
+			backend.failAppends, backend.failDeletes = 2, true
+			Expect(importCert()).Error().To(MatchError(ContainSubstring("whether it was recorded is not known")))
+			Expect(logs.String()).To(ContainSubstring("Failed to roll back cert after inventory write failure"))
+			backend.failDeletes = false
+
+			result, err := importCert()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Imported).To(BeFalse())
+			Expect(store.HasCert(ctx, name)).To(BeTrue())
+			Expect(listed()).To(BeEmpty())
+		})
 	})
 
 	Describe("during the cleanup of expired certificates", func() {

@@ -397,7 +397,7 @@ Requires a valid CA-signed client certificate. The new certificate is issued imm
 
 "Retired" means revoked before the response is returned, unless [`superseded_cert_revoke_after_sec`](configuration.md#delayed-supersession) grants an overlap window. In that case the replaced serial is recorded and a sweep revokes it once the window elapses. Both certificates therefore verify for the length of the window, on this path including the replaced private key.
 
-A renewal with a CSR retires the certificate presented and, when that is another one, the newest certificate the inventory lists for the name. The two differ when an earlier renewal was recorded but its certificate never reached the agent, which then renews again with the one it still has. A renewal with an empty body retires the certificate presented.
+A renewal with a CSR retires the certificate presented and, when that is another one, the newest certificate the inventory lists for the name. The two differ when an earlier renewal was recorded but its certificate never reached the agent, which then renews again with the one it still has. A renewal with an empty body retires only the certificate presented, and only while `revoke_on_auto_renew` is on.
 
 - **CSR body (re-key):** the CSR Common Name must match the authenticated client CN, so an agent can only renew its own certificate, not another's. Issues a certificate for the new key in the CSR. The key is the **only** thing taken from the CSR: any other subject attributes, SANs or extensions it carries are ignored, not refused.
 - **Empty body (wire-compatible auto-renewal):** matches the request real OpenVox and Puppet agents send by default (`hostcert_renewal_interval`, and the `puppet ssl renew_cert` CLI action). Identity and key possession come solely from the mTLS-presented client certificate, and the same public key is reissued with a fresh serial and validity.
@@ -609,7 +609,11 @@ Conflict handling, in priority order:
 2. Otherwise, if the certificate's serial number is already tracked anywhere in the inventory (under this subject or another), the request is rejected with `409 Conflict`.
 3. Otherwise, if the subject already has an active (non-revoked) certificate, the request is rejected with `409 Conflict`. If the subject's existing certificate is revoked, it is evicted and the import proceeds.
 
-If an import fails because storage did not answer, the certificate is not stored, but its serial may have been recorded. Trying again then answers `409 Conflict` under rule 2, although no certificate is stored for the subject. The log entry for the failed import says so: `whether it was recorded is not known`. If the serial was recorded, the certificate can be revoked as usual, by subject or by serial.
+If an import fails because storage did not answer, its serial may have been recorded all the same. The log entry for the failure then says `whether it was recorded is not known`. vx-cadno tries to delete the certificate it had stored, but that can fail for the same reason, and is then logged as `Failed to roll back cert after inventory write failure`. Trying again shows what was left:
+
+- **`"imported": true`:** nothing was left, and the certificate is now imported.
+- **`409 Conflict` under rule 2:** the serial was recorded and the certificate was deleted. The import cannot be completed, and no certificate is stored for the subject. The certificate itself is still valid: an agent that holds it can renew it, which stores the new one, and it can be revoked as usual, by subject or by serial.
+- **`"imported": false`:** the certificate is still stored, but its serial may be missing from the inventory. If it is, and the name had no certificate before, `vx-cadno-ctl list --all` makes vx-cadno log `statuses: stored certificate has no index row` with the subject, on every backend except `filesystem`.
 
 Invalid certificates are rejected with `400 Bad Request`:
 

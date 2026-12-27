@@ -60,7 +60,7 @@ var _ = Describe("CA Renew", func() {
 	// mintWithCAKey signs a leaf directly with the cached test CA key, leaving
 	// storage and the inventory untouched. Certificates issued through the
 	// normal flow always leave an inventory row, so this is the only way to
-	// reach Renew's "no previous certificate" branch.
+	// renew one for a subject the inventory does not list.
 	mintWithCAKey := func(subject string) *x509.Certificate {
 		GinkgoHelper()
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
