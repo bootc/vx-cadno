@@ -301,14 +301,19 @@ sudo rm -f "$DB-wal" "$DB-shm"
 sudo install -o puppet -g puppet -m 0600 /var/backups/vx-cadno/ca.db "$DB"
 ```
 
-**PostgreSQL.** Restore into an empty database that belongs to vx-cadno's role. Run
-the first two commands as a database administrator. **`dropdb` deletes what is left
-of the old database**, so dump that first if you can. If it reports that the database
+**PostgreSQL.** Restore into an empty database that belongs to vx-cadno's role. As a
+database administrator, replace the old one. **`dropdb` deletes what is left of it**,
+so dump that first if you can. If it reports that the database
 `is being accessed by other users`, a replica may still be running:
 
 ```bash
 dropdb puppetca
 createdb --owner=puppetca puppetca
+```
+
+Then load the dump:
+
+```bash
 pg_restore --exit-on-error --single-transaction --no-owner \
   --dbname="host=db.example.com user=puppetca dbname=puppetca sslmode=verify-full sslrootcert=/etc/vx-cadno/pg-ca.pem" \
   vx-cadno.dump
@@ -329,11 +334,13 @@ cluster of one:
 
 ```bash
 etcdutl snapshot restore vx-cadno-etcd.db --data-dir /var/lib/etcd-restored \
-  --name n1 --initial-cluster n1=http://etcd.example.com:2380 \
-  --initial-advertise-peer-urls http://etcd.example.com:2380
+  --name n1 --initial-cluster n1=https://etcd.example.com:2380 \
+  --initial-advertise-peer-urls https://etcd.example.com:2380
 ```
 
-Then start etcd with that `--data-dir`. The snapshot also restores etcd's users and
+Use the name and the peer URLs from the cluster's own configuration, with the same
+scheme. Then start etcd with that `--data-dir`, and with the same TLS settings as
+before. The snapshot also restores etcd's users and
 passwords.
 
 **Redis and Valkey.** These steps are for a single server. **A server with
@@ -377,26 +384,47 @@ sudo openssl crl -in /root/newest-crl.pem -CAfile "$CADIR/ca_crt.pem" -noout -cr
 sudo openssl crl -in "$CADIR/ca_crl.pem" -noout -crlnumber
 ```
 
-The first command must print `verify OK`. Then install it:
+Go on only if the first command prints `verify OK`, and a higher `crlNumber` than the
+second. Otherwise leave the restored CRL alone and look for another copy: a wrong or
+older one would make revoked certificates valid again. Then install it:
 
 ```bash
 sudo install -o puppet -g puppet -m 0644 /root/newest-crl.pem "$CADIR/ca_crl.pem"
 ```
 
 On any other backend, the CRL is in the store. Take the store out to an empty
-directory, change the CRL there and put it back. `scratch.yaml` is like
-[`backup.yaml`](#any-backend-as-a-directory), with `$SCRATCH` as its `cadir`:
+directory, change the CRL there and put it back. First make the directory:
 
 ```bash
-SCRATCH=$(sudo -u puppet mktemp -d)   # write this path into scratch.yaml
+SCRATCH=$(sudo -u puppet mktemp -d)
+echo "$SCRATCH"
+```
+
+Write `/etc/vx-cadno/scratch.yaml`, which is like
+[`backup.yaml`](#any-backend-as-a-directory) with that path as its `cadir`. Then copy
+the store out, and make the same two checks:
+
+```bash
 sudo -u puppet vx-cadno-ctl migrate \
   --source-config /etc/vx-cadno/config.yaml --dest-config /etc/vx-cadno/scratch.yaml
-sudo openssl crl -in /root/newest-crl.pem -CAfile "$SCRATCH/ca_crt.pem" -noout -crlnumber
+sudo openssl crl -in /root/newest-crl.pem -CAfile "$SCRATCH/ca_crt.pem" -noout -crlnumber -lastupdate
 sudo openssl crl -in "$SCRATCH/ca_crl.pem" -noout -crlnumber
+```
+
+**Stop here** unless the first check prints `verify OK`, and a higher `crlNumber` than
+the second. If they pass, put the CRL into the copy, and the copy into the store:
+
+```bash
 sudo install -o puppet -g puppet -m 0644 /root/newest-crl.pem "$SCRATCH/ca_crl.pem"
 sudo -u puppet vx-cadno-ctl migrate --force \
   --source-config /etc/vx-cadno/scratch.yaml --dest-config /etc/vx-cadno/config.yaml
-sudo rm -rf "$SCRATCH"                # it holds the CA key
+```
+
+When that has printed `Migration complete`, or if you stopped at the checks, delete the
+directory. It holds the CA key:
+
+```bash
+sudo rm -rf "$SCRATCH"
 ```
 
 If you have no newer CRL, go on, and
