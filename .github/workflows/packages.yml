@@ -5,6 +5,9 @@ name: Packages
 # judge it from the installed state. See test/packages/install-verify.sh for
 # what is asserted and why it needs systemd as PID 1.
 #
+# Its compare job also builds the images, and checks that they hold the same
+# binaries as the tarballs and the packages (#364).
+#
 # Reusable rather than triggered, and called from ci.yml as one job that
 # "CI success" needs. GitHub has no `needs` across workflows, so a workflow
 # with its own triggers would need its own aggregate and a ruleset entry; as

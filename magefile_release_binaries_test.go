@@ -173,6 +173,71 @@ jobs:
 	)
 })
 
+var _ = Describe("verifyComparedBinaries", func() {
+	good := []byte("set -euo pipefail\n\nbinaries=(vx-cadno vx-cadno-ctl)\n")
+
+	It("passes for the repository's own script", func() {
+		Expect(verifyComparedBinaries()).To(Succeed())
+	})
+
+	It("accepts a script that compares every shipped binary", func() {
+		Expect(verifyComparedBinariesIn(good, []string{"vx-cadno", "vx-cadno-ctl"})).To(Succeed())
+	})
+
+	It("refuses one that leaves out a binary added since", func() {
+		Expect(verifyComparedBinariesIn(good, []string{"vx-cadno", "vx-cadno-ctl", "vx-cadno-new"})).To(
+			MatchError(ContainSubstring("compares [vx-cadno vx-cadno-ctl], but distBinaries() in magefile.go is " +
+				"[vx-cadno vx-cadno-ctl vx-cadno-new]")))
+	})
+
+	It("refuses one whose list it cannot find", func() {
+		Expect(verifyComparedBinariesIn([]byte("bins=(vx-cadno vx-cadno-ctl)\n"), distBinaries())).To(
+			MatchError(ContainSubstring("compare-binaries.sh: no line matches")))
+	})
+})
+
+var _ = Describe("verifyDockerfilesPublished", func() {
+	good := `
+        run: |
+          variants='[
+            {"name": "one", "dockerfile": "Dockerfile.one", "suffix": "", "alias": "-one"},
+            {"name": "two", "dockerfile": "Dockerfile.two", "suffix": "-two"}
+          ]'
+`
+	files := []string{"Dockerfile.one", "Dockerfile.two"}
+
+	It("passes for the repository's own Dockerfiles", func() {
+		Expect(verifyDockerfilesPublished()).To(Succeed())
+	})
+
+	It("accepts a variant for each Dockerfile, listed in any order", func() {
+		Expect(verifyDockerfilesPublishedIn([]byte(good), files)).To(Succeed())
+		Expect(verifyDockerfilesPublishedIn([]byte(good), []string{"Dockerfile.two", "Dockerfile.one"})).To(Succeed())
+	})
+
+	It("refuses a Dockerfile with no published variant", func() {
+		Expect(verifyDockerfilesPublishedIn([]byte(good), append([]string{"Dockerfile.dev"}, files...))).To(
+			MatchError(ContainSubstring("the repository root holds [Dockerfile.dev Dockerfile.one Dockerfile.two], " +
+				"but container-images.yml publishes images from [Dockerfile.one Dockerfile.two]")))
+	})
+
+	It("refuses a variant that is not named after its Dockerfile", func() {
+		renamed := strings.Replace(good, `"name": "two"`, `"name": "deux"`, 1)
+		Expect(verifyDockerfilesPublishedIn([]byte(renamed), files)).To(
+			MatchError(ContainSubstring(`variant "deux" is built from Dockerfile.two, not Dockerfile.deux`)))
+	})
+
+	DescribeTable("refuses a list it cannot read",
+		func(old, replacement, want string) {
+			bad := strings.Replace(good, old, replacement, 1)
+			Expect(bad).NotTo(Equal(good), "the fixture must actually have changed")
+			Expect(verifyDockerfilesPublishedIn([]byte(bad), files)).To(MatchError(ContainSubstring(want)))
+		},
+		Entry("moved", "variants='[", "VARIANTS='[", "container-images.yml: nothing matches"),
+		Entry("not JSON", `"name": "one",`, `"name": "one"`, "container-images.yml: its list of variants:"),
+	)
+})
+
 // The script's own behaviour, with dpkg-deb, rpm2cpio, cpio and docker stubbed:
 // the real ones run in packages.yml's compare job, which only ever takes the
 // passing branch.

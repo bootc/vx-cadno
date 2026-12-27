@@ -10905,6 +10905,14 @@ func (Dev) Check() error {
 	if err := verifyBinaryComparison(); err != nil {
 		return err
 	}
+	fmt.Println("Checking the comparison covers every shipped binary...")
+	if err := verifyComparedBinaries(); err != nil {
+		return err
+	}
+	fmt.Println("Checking every Dockerfile has a published image for a release to compare...")
+	if err := verifyDockerfilesPublished(); err != nil {
+		return err
+	}
 	fmt.Println("Checking that every guard claiming dev:check is wired into it...")
 	if err := verifyDevCheckWiring(); err != nil {
 		return err
@@ -11966,6 +11974,89 @@ func verifyBinaryComparisonIn(pkgSrc, relSrc []byte, packaged []distVariantSpec)
 	if cond := rel.Jobs["release"].If; cond != "" {
 		errs = append(errs, fmt.Errorf("release.yml: the release job has condition %q, which can publish after a "+
 			"job it needs has failed", cond))
+	}
+	return errors.Join(errs...)
+}
+
+// comparedBinariesRE finds the binaries compare-binaries.sh compares.
+var comparedBinariesRE = regexp.MustCompile(`(?m)^binaries=\(([^)\n]*)\)$`)
+
+// verifyComparedBinaries asserts that compare-binaries.sh compares every
+// shipped binary. One it leaves out would be published uncompared, under a line
+// saying the binaries are identical (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyComparedBinaries() error {
+	script, err := os.ReadFile(compareBinariesScript)
+	if err != nil {
+		return err
+	}
+	return verifyComparedBinariesIn(script, distBinaries())
+}
+
+// verifyComparedBinariesIn is verifyComparedBinaries over a caller-supplied
+// script and list of shipped binaries.
+func verifyComparedBinariesIn(script []byte, shipped []string) error {
+	m := comparedBinariesRE.FindSubmatch(script)
+	if m == nil {
+		return fmt.Errorf("%s: no line matches %q; if its list of binaries was reshaped, teach "+
+			"verifyComparedBinaries to find it", compareBinariesScript, comparedBinariesRE)
+	}
+	if got := strings.Fields(string(m[1])); !slices.Equal(got, shipped) {
+		return fmt.Errorf("%s compares %v, but distBinaries() in magefile.go is %v; update them together",
+			compareBinariesScript, got, shipped)
+	}
+	return nil
+}
+
+// imageVariantsRE finds the JSON list of variants container-images.yml
+// publishes.
+var imageVariantsRE = regexp.MustCompile(`(?s)variants='(\[.*?\])'`)
+
+// verifyDockerfilesPublished asserts that the root Dockerfiles are the
+// published image variants, each named after its file's suffix. CI builds the
+// images it compares, so it passes without that, and the Release workflow then
+// waits on a tag for an image that is never published (#364).
+//
+// Wired into dev:check with its own banner.
+func verifyDockerfilesPublished() error {
+	workflow, err := os.ReadFile(filepath.Join(".github", "workflows", "container-images.yml"))
+	if err != nil {
+		return err
+	}
+	dockerfiles, err := filepath.Glob("Dockerfile.*")
+	if err != nil {
+		return err
+	}
+	return verifyDockerfilesPublishedIn(workflow, dockerfiles)
+}
+
+// verifyDockerfilesPublishedIn is verifyDockerfilesPublished over a
+// caller-supplied workflow and list of Dockerfiles.
+func verifyDockerfilesPublishedIn(workflow []byte, dockerfiles []string) error {
+	m := imageVariantsRE.FindSubmatch(workflow)
+	if m == nil {
+		return fmt.Errorf("container-images.yml: nothing matches %q; if its list of variants was reshaped, "+
+			"teach verifyDockerfilesPublished to find it", imageVariantsRE)
+	}
+	var variants []struct{ Name, Dockerfile string }
+	if err := json.Unmarshal(m[1], &variants); err != nil {
+		return fmt.Errorf("container-images.yml: its list of variants: %w", err)
+	}
+	var errs []error
+	var published []string
+	for _, v := range variants {
+		published = append(published, v.Dockerfile)
+		if v.Dockerfile != "Dockerfile."+v.Name {
+			errs = append(errs, fmt.Errorf("container-images.yml: variant %q is built from %s, not Dockerfile.%s, "+
+				"so release.yml would look for its image under the wrong tag", v.Name, v.Dockerfile, v.Name))
+		}
+	}
+	slices.Sort(published)
+	if got := slices.Sorted(slices.Values(dockerfiles)); !slices.Equal(got, published) {
+		errs = append(errs, fmt.Errorf("the repository root holds %v, but container-images.yml publishes images "+
+			"from %v; release.yml waits for an image of each file at the root, so one with no variant stops the "+
+			"release", got, published))
 	}
 	return errors.Join(errs...)
 }
