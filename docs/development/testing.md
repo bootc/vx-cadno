@@ -164,6 +164,8 @@ no target will now tear down. List any with
 
 It then runs a second suite, `test/roundtrip/roundtrip.sh` on `test/compose-roundtrip.yml`, even when the first fails, and reports both. That one hands a single cadir between OpenVox Server's CA and vx-cadno four times, from the host: OpenVox Server creates the CA, vx-cadno starts on it with no import, OpenVox Server starts on what vx-cadno left, and vx-cadno returns after `rebuild-inventory-hmac --yes-re-bless`, which it must refuse to start without. Each phase issues certificates, each phase after the first also revokes and cleans by name ones the other implementation issued, and every phase checks that `inventory.txt` only grew, in OpenVox Server's format. vx-cadno runs as OpenVox Server's uid, as [sharing the cadir](../storage-backends.md#sharing-the-cadir-with-openvox-server) requires. Each phase's inventory snapshot is kept under `.test-output/roundtrip/`.
 
+A third suite, `test/ca-cli/ca-cli.sh` on `test/compose-ca-cli.yml`, also runs whatever the other two did. It runs the real `puppetserver ca` command against vx-cadno over TLS, with a `pp_cli_auth` certificate and autosigning off: `list`, `sign`, `revoke`, `clean` and `generate`. It checks the exit status of each and, after those that change something, what vx-cadno holds, read back over the API rather than taken from what the command printed. A certificate without `pp_cli_auth` must be refused. The command comes from the same pinned OpenVox Server image, whose server is never started here, so that pin sets the command's version too. The offline commands that edit the CA directory (`delete`, `prune`, `generate --ca-client`) are not covered: they first ask the server whether it is running, and vx-cadno does not answer that request.
+
 Every assertion in the import-path suite (`test/migration/migration-test.sh`)
 reports why it failed, and every HTTP request
 goes through `test/migration/http-helpers.sh` so that curl's exit status, the
@@ -391,8 +393,9 @@ immediately.
 
 Both harnesses dump through one shared helper, `test/failure-log.sh`, which
 takes the compose command as an argument rather than reading either one's
-`_COMPOSE` array. `test/roundtrip/roundtrip.sh` uses it too, for its `ovs` and
-`vxcadno` services. That suite stops and starts both on purpose, once per phase,
+`_COMPOSE` array. `test/ca-cli/ca-cli.sh` uses it too, and so does
+`test/roundtrip/roundtrip.sh`, for its `ovs` and
+`vxcadno` services. The round-trip suite stops and starts both on purpose, once per phase,
 so there "start attempt" counts phases rather than failed retries: the first
 attempt is a healthy phase-1 or phase-2 boot, and the failure is in the tail. `mage test:failureLogHelpers` is its regression suite: it
 needs bash and no container runtime, runs on the host in under a second, and

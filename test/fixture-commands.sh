@@ -13,13 +13,14 @@
 # because the suites call them too -- heavily; this file is an additional
 # consumer, not the reason any of them is listed.
 #
-# Three further suites, test/puppet/puppet-stack.sh,
-# test/backends/redis-stack.sh and test/roundtrip/roundtrip.sh, run on the HOST
-# and reach into the same image with `compose exec`. They do not source this
-# file — a fresh shell started by `compose exec` inherits neither the contract
-# nor the handler below — so the commands they exec are declared here but
-# asserted only when one of the two in-container suites runs. `sh` is in the
-# contract for their sake.
+# Four further suites, test/puppet/puppet-stack.sh,
+# test/backends/redis-stack.sh, test/roundtrip/roundtrip.sh and
+# test/ca-cli/ca-cli.sh, run on the HOST and reach into the same image with
+# `compose exec`. They do not source this file — a fresh shell started by
+# `compose exec` inherits neither the contract nor the handler below — so the
+# commands they exec are declared here but asserted only when one of the two
+# in-container suites runs. `sh` is in the contract for the sake of
+# redis-stack.sh and roundtrip.sh, which run it that way.
 #
 # Why this exists
 # ---------------
@@ -51,7 +52,7 @@
 
 # Every external command the in-container suites invoke. Derived by extracting
 # command-position tokens from the six in-container scripts named above, and the
-# three host-side suites that exec into the image, then resolving each
+# four host-side suites that exec into the image, then resolving each
 # against the built image, then discarding the ones that turned out to be prose
 # rather than calls. The product binaries (vx-cadno, vx-cadno-ctl) are
 # COPYed in by the Dockerfile rather than installed, and are checked separately.
