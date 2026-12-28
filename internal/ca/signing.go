@@ -49,8 +49,11 @@ import (
 const (
 	// certValidity is the lifetime issued to CA and leaf certificates.
 	certValidity = 5 * 365 * 24 * time.Hour
-	// CRLValidity is the default validity window written into every CRL.
-	CRLValidity = 30 * 24 * time.Hour
+	// CRLValidity is the default validity window written into every CRL: the
+	// 1825 days OpenVox Server gives its own (crlLifetimeSeconds and
+	// crlBuilder in jvm-ssl-utils' SSLUtils.java), so that a migration does not
+	// shorten how long hosts can go without a fresh copy (#930).
+	CRLValidity = 5 * 365 * 24 * time.Hour
 	// DefaultLeafBackdate is how far before the moment of issuance a leaf's
 	// NotBefore is set when the CA does not say otherwise, so a verifier whose
 	// clock is behind ours still accepts a certificate we have just signed.

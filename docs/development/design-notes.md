@@ -63,7 +63,8 @@ Explains [when a file export write fails](../file-export.md#when-a-write-fails).
 
 Puppet's default `certificate_revocation = chain` fails closed once the CRL copy
 passes its NextUpdate. Removing the file would fail closed at once, while a copy
-that stops updating usually has days of validity left in which to fix the export.
+that stops updating has about 20 months or more of validity left at the default
+`crl_validity_days`, and about 10 days or more at 30, in which to fix the export.
 
 ## Health check output handling
 

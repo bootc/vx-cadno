@@ -257,7 +257,7 @@ refuses to create its `rbac.scope: ClusterRole` grant for this reason unless
 - A cycle in which any target failed is retried two minutes later, and keeps
   being retried until one succeeds completely. Without that, the next attempt
   would wait for the next CRL update, which on a low-churn deployment can be
-  weeks. That is long enough for a momentary storage blip to leave every target
+  months. That is long enough for a momentary storage blip to leave every target
   holding a stale CA certificate or CRL. The interval is fixed and not
   configurable.
 - Because two minutes sits inside the fifteen-minute debounce on the mixin's

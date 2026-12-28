@@ -482,7 +482,12 @@ func (c *CA) CRLSnapshot() (CRLSnapshot, bool) {
 // DefaultCRLRefreshBefore returns the default refresh window: the CRL is
 // re-signed once less than a third of its validity remains (i.e. at ~2/3 of
 // its lifetime), leaving ample margin to ride out replica outages before the
-// CRL would lapse.
+// CRL would lapse. OpenVox Server waits until 30 days remain.
+//
+// The window grows with the lifetime, so raising crl_validity_days makes the
+// stored CRL due at the next check: a 30-day CRL is always inside a third of
+// the 5-year default. Lowering it does not, and the longer CRL stays until
+// something else re-signs it.
 func (c *CA) DefaultCRLRefreshBefore() time.Duration {
 	return c.CRLValidityDuration() / 3
 }

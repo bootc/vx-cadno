@@ -672,7 +672,7 @@ var _ = Describe("Background sweeps on the CRL lock (#347)", func() {
 		refreshDone := make(chan error, 1)
 		go func() {
 			// A refresh window longer than any CRL's life, so it re-signs.
-			_, err := myCA.RefreshCRLIfDue(ctx, 1000*time.Hour)
+			_, err := myCA.RefreshCRLIfDue(ctx, 100*365*24*time.Hour)
 			refreshDone <- err
 		}()
 		Eventually(func() int { return backed.count("begin") }).Should(BeNumerically(">", begun),

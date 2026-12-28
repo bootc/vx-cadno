@@ -34,8 +34,8 @@ import (
 // re-issuance eviction check — answers from c.cachedCRL, which is otherwise
 // only written when *this* process re-signs the CRL or starts up. On a shared
 // backend that leaves a peer admitting a certificate another replica revoked
-// until it happens to re-sign on its own, which with the default 30-day CRL
-// validity is weeks away. Storage is the shared truth; this pulls from it.
+// until it happens to re-sign on its own, which with the default CRL
+// validity can be years away. Storage is the shared truth; this pulls from it.
 //
 // Which block counts as ours is selectOwnCRL's answer, the same one
 // loadCRLCache and readStoredCRL take: the newest CRL this CA signed, wherever

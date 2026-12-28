@@ -189,25 +189,33 @@ first](#certificates-you-already-minted-with-openssl).
 ### CRL lifetime
 
 With Puppet's default, `certificate_revocation = chain`, an expired CRL copy
-blocks connections. vx-cadno's CRL expires far sooner than OpenVox Server's:
+blocks connections. A new CRL lasts as long as OpenVox Server's, but vx-cadno
+re-signs it earlier:
 
 | | OpenVox Server 9.3.0 | vx-cadno, by default |
 | --- | --- | --- |
-| A new CRL is valid for | 5 years | 30 days (`crl_validity_days`) |
-| Re-signed with nothing revoked when | under 30 days remain, checked daily | under 10 days remain (`crl_refresh_before_sec`), checked hourly |
+| A new CRL is valid for | 5 years | 5 years (`crl_validity_days`) |
+| Re-signed with nothing revoked when | under 30 days remain, checked daily | under a third of the lifetime remains, about 20 months (`crl_refresh_before_sec`), checked hourly |
 
-Once hosts hold a 30-day CRL, at the defaults:
+At the defaults:
 
-- If vx-cadno stops, a current copy refreshed daily has about 9 to 30 days left.
-- A host that stops refreshing, or fetched the CRL once by hand, has at most 30
-  days.
-- A host that never fetches from vx-cadno keeps the long-lived copy and never
-  learns of new revocations.
+- If vx-cadno stops, a current copy refreshed daily has about 20 months or more
+  left.
+- A host that stops refreshing, fetched the CRL once by hand, or never fetches from
+  vx-cadno goes on accepting certificates revoked since, for up to 5 years. Nothing
+  fails to tell you.
+
+[A 30-day CRL](../configuration.md#a-30-day-crl) is recommended, so that a host that
+stops refreshing fails within 30 days of its last update instead. A host that never
+fetched from vx-cadno still keeps its long-lived copy. An outage also blocks
+connections sooner: a current copy refreshed daily has about 9 to 30 days left. To
+change `crl_validity_days`, restart every replica with the new value and then run
+`vx-cadno-ctl reissue-crl`.
 
 An agent cannot recover from an expired copy, because it needs that copy to fetch
 a new one. Delete its `crl.pem` (the `hostcrl` setting) and run it again.
 
-To prevent this:
+Whichever you use:
 
 - Keep every copy refreshed ([step
   8](../migrating-from-puppet-server.md#step-8-keep-openvox-servers-crl-current),
@@ -217,14 +225,12 @@ To prevent this:
   `VxCadnoCRLExpiringSoon` (3 days left), `VxCadnoCRLExpired` and
   `VxCadnoExporterDown` alerts. They watch the stored CRL
   (`vx_cadno_crl_next_update_timestamp_seconds`), not copies on other hosts.
-- For longer outages, raise `crl_validity_days`. At 90, a current copy has about
-  29 to 90 days left, but a host that stops updating trusts revoked certificates
-  for longer. It applies from the next re-sign (`vx-cadno-ctl reissue-crl`).
 
 At cutover, the CRL from OpenVox Server, used in place or imported, keeps its
-expiry of up to 5 years. It becomes a 30-day CRL at the first re-sign: usually
-the first revocation (including a renewal's, 24 hours later), `reissue-crl`, or
-when under 10 days remain. So a quiet first few weeks do not show that hosts are
+expiry of up to 5 years, whatever `crl_validity_days` says. The value vx-cadno
+started with applies from the first re-sign: usually the first revocation (including
+a renewal's, 24 hours later), `vx-cadno-ctl reissue-crl`, or when under a third of
+`crl_validity_days` remains. So a quiet first few weeks do not show that hosts are
 refreshing. Check one with `openssl crl -in <crl.pem> -noout -nextupdate`.
 
 ### Serial numbers

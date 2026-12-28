@@ -403,10 +403,11 @@ vx-cadno-ctl import \
 # bundle rejects keys: the result is world-readable and served to every agent.
 #
 # When neither --crl-chain nor the store holds the imported CA's own CRL,
-# import signs an empty one, valid for --crl-validity-days (default 30). import
+# import signs an empty one, valid for --crl-validity-days (default 1825, 5 years). import
 # cannot read vx-cadno's configuration, so pass its crl_validity_days if you
-# set one; otherwise the CRL keeps the default until vx-cadno next re-signs
-# it.
+# set one. Otherwise the CRL keeps the default until vx-cadno next re-signs
+# it, and a shorter crl_validity_days does not bring that forward: it can take
+# years. Run vx-cadno-ctl reissue-crl once vx-cadno is running to apply it.
 #
 # import writes no inventory integrity value, so the server's next start logs
 # "No inventory HMAC found on an established store" at WARN, once, as it

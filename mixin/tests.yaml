@@ -1162,7 +1162,7 @@ tests:
   # A target that succeeded and then failed: the '>' arm, and the proof that a
   # later success clears it. The two-minute retry the exporter runs after a failed
   # cycle is what produces the second half of this timeline on a quiet CA, where
-  # the next CRL update could be weeks away.
+  # the next CRL update could be months away.
   - interval: 1m
     name: a failure that a retry later clears
     input_series:

@@ -41,8 +41,6 @@ one OpenVox Server is enough, you depend on something under
 
 ## Limitations
 
-- The CRL lasts 30 days by default, not 5 years. Read [CRL
-  lifetime](differences.md#crl-lifetime) before you switch.
 - There is [one administrator tier](differences.md#authorisation-parity), with no
   per-route rules as in `auth.conf`.
 - Authorisation extensions in CSRs are [always

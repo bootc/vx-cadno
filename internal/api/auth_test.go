@@ -322,7 +322,7 @@ var _ = Describe("Auth Middleware", func() {
 	// The middleware answers from the CA's in-memory CRL, which is written only
 	// when *this* process re-signs or starts up. On a shared backend that left
 	// every replica but the revoking one admitting a revoked certificate until
-	// it happened to re-sign — weeks, at the default CRL validity. The periodic
+	// it happened to re-sign — possibly years, at the default CRL validity. The periodic
 	// CA.SyncCRLCache is what closes it, so the middleware is where it has to be
 	// shown closed.
 

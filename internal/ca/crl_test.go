@@ -80,9 +80,9 @@ var _ = Describe("CA CRL reissuance", func() {
 			after := parseStoredCRL(store)
 			Expect(after.Number.Cmp(before.Number)).To(Equal(1), "CRL number must increase")
 			// A freshly reissued CRL should carry the full default validity
-			// window (30 days) from now, allowing slack for execution time and
+			// window (5 years) from now, allowing slack for execution time and
 			// the whole-second truncation x509 applies to CRL timestamps.
-			Expect(after.NextUpdate).To(BeTemporally("~", time.Now().Add(30*24*time.Hour), time.Minute))
+			Expect(after.NextUpdate).To(BeTemporally("~", time.Now().Add(5*365*24*time.Hour), time.Minute))
 		})
 
 		It("preserves existing revocation entries", func() {
@@ -155,7 +155,32 @@ var _ = Describe("CA CRL reissuance", func() {
 
 			after := parseStoredCRL(store)
 			Expect(after.Number.Cmp(before.Number)).To(Equal(1))
-			Expect(after.NextUpdate).To(BeTemporally("~", time.Now().Add(30*24*time.Hour), time.Minute))
+			Expect(after.NextUpdate).To(BeTemporally("~", time.Now().Add(5*365*24*time.Hour), time.Minute))
+		})
+
+		// The two directions of a change of lifetime, which docs/upgrading.md and
+		// "Recommended configuration" in docs/configuration.md describe (#930).
+		It("re-signs a new 30-day CRL at the first check under the default lifetime", func() {
+			myCA.CRLValidityDays = 30
+			Expect(myCA.ReissueCRL(context.Background())).To(Succeed())
+			myCA.CRLValidityDays = 0
+
+			reissued, err := myCA.RefreshCRLIfDue(context.Background(), myCA.DefaultCRLRefreshBefore())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reissued).To(BeTrue())
+			Expect(parseStoredCRL(store).NextUpdate).To(
+				BeTemporally("~", time.Now().Add(5*365*24*time.Hour), time.Minute))
+		})
+
+		It("leaves a 5-year CRL alone after the lifetime is lowered to 30 days", func() {
+			Expect(myCA.ReissueCRL(context.Background())).To(Succeed())
+			before := parseStoredCRL(store)
+			myCA.CRLValidityDays = 30
+
+			reissued, err := myCA.RefreshCRLIfDue(context.Background(), myCA.DefaultCRLRefreshBefore())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reissued).To(BeFalse())
+			Expect(parseStoredCRL(store).NextUpdate).To(BeTemporally("==", before.NextUpdate))
 		})
 
 		It("is idempotent across replicas: a second due-check finds it fresh", func() {
@@ -309,8 +334,8 @@ var _ = Describe("CA CRL reissuance", func() {
 
 	Describe("DefaultCRLRefreshBefore", func() {
 		It("defaults to a third of the CRL validity window", func() {
-			// Default validity is 30 days; a third is 10 days.
-			Expect(myCA.DefaultCRLRefreshBefore()).To(Equal(30 * 24 * time.Hour / 3))
+			// Default validity is 5 years; a third is about 20 months.
+			Expect(myCA.DefaultCRLRefreshBefore()).To(Equal(5 * 365 * 24 * time.Hour / 3))
 		})
 
 		It("tracks a custom CRL validity", func() {

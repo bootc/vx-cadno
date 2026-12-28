@@ -128,7 +128,7 @@ type ServerConfig struct {
 	CAPathLength     int `yaml:"ca_path_length"`     // -1=unconstrained (default), 0=leaf-only, N=N levels
 	CAValidityDays   int `yaml:"ca_validity_days"`   // 0 = built-in default (~5 years)
 	LeafValidityDays int `yaml:"leaf_validity_days"` // 0 = built-in default (~5 years)
-	CRLValidityDays  int `yaml:"crl_validity_days"`  // 0 = built-in default (30 days)
+	CRLValidityDays  int `yaml:"crl_validity_days"`  // 0 = built-in default (5 years)
 	CSRRateLimit     int `yaml:"csr_rate_limit"`     // max CSR submissions per IP per minute; 0 disables, -1/unset = built-in default (60)
 
 	// CASigningConcurrency caps concurrent CA-key signatures across issuance,

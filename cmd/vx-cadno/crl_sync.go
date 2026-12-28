@@ -29,7 +29,7 @@ import (
 // admission decisions from, and installs it when there is one. It is what
 // bounds how long a certificate revoked on one replica keeps working against
 // the others: without it a replica refreshes its in-memory CRL only when it
-// re-signs or restarts, which on the default 30-day validity is weeks.
+// re-signs or restarts, which on the default validity can be years.
 //
 // Polling rather than a notification because there is no cross-process signal
 // every backend can carry. crlNotify is in-process only, and the four shared

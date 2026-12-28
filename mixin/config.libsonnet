@@ -18,7 +18,13 @@
     // --- CRL expiry ---
     // vx-cadno auto-refreshes its CRL, so an approaching NextUpdate usually
     // means the refresher is wedged. Warn a few days out; page once it has
-    // lapsed.
+    // lapsed. At the default crl_validity_days, and at 30, a re-sign that fails
+    // is reported long before this by VxCadnoCRLUpdateFailing, because the
+    // refresh is due from a third of the CRL's lifetime. This is the backstop
+    // for a refresh that is not running, disable_crl_refresh included, so it
+    // does not scale with that lifetime. Keep it below that third, or below
+    // crl_refresh_before_sec if set: at 9 days or less, a healthy CRL gets
+    // this close to NextUpdate before it is due.
     crlExpiryWarningSeconds: 3 * 24 * 3600,  // 3 days
 
     // --- Upstream CRL expiry ---
@@ -246,9 +252,10 @@
     // Not where disable_crl_refresh is set: there is no refresh pass then, and
     // only the amendments vx-cadno attempts count. Nor for a CRL that reads
     // but cannot be signed or written: the pass signs and writes only when the
-    // CRL is due for re-signing (a third of its validity, about every 20 days
-    // at the defaults), so such a fault counts once per amendment vx-cadno
-    // attempts.
+    // CRL is due for re-signing (when a third of its validity remains: about
+    // every 40 months at the default crl_validity_days, every 20 days at 30),
+    // so until then such a fault counts once per amendment vx-cadno attempts.
+    // Once it is due, every pass counts it.
     //
     // Size the window to hold threshold + 1 refresh intervals. A persisting
     // fault adds one per interval, and increase() needs a sample from before
@@ -264,7 +271,8 @@
     // is immediate (superseded_cert_revoke_after_sec, or the entry's
     // revoke_after, is 0). Failing once, it leaves the certificate valid —
     // under a sign- or write-only fault as well as a transient one, since the
-    // refresh pass does not count that fault — so it is not left to this rule:
+    // refresh pass does not count that fault until the CRL is due — so it is
+    // not left to this rule:
     // VxCadnoSupersedeFailing fires on one. A revocation an operator asked for,
     // a clean's included, is not in this list: it fails with an error to the
     // caller.
@@ -379,9 +387,9 @@
 
     // --- Kubernetes export ---
     // A target alerts while its most recent apply attempt failed (last-error
-    // newer than last-success). Exports are event-driven and can be days apart
-    // on a quiet deployment, so the alert is stateful and stays firing until a
-    // retry succeeds; 'for' only debounces a failure that is corrected moments
+    // newer than last-success). Exports are event-driven and can be months
+    // apart on a quiet deployment, so the alert is stateful and stays firing
+    // until a retry succeeds; 'for' only debounces a failure that is corrected moments
     // later.
     //
     // Keep it comfortably above vx-cadno's export retry interval, which is a
@@ -416,9 +424,11 @@
     // Dwell on top of that. Short, because the threshold above already
     // tolerates several failed attempts; together they page fifteen minutes
     // after the last confirmed-current sync, and five minutes after vx-cadno
-    // starts when its targets have never synced at all. A CRL copy has days of
-    // validity left when this fires on the default crl_validity_days, which is
-    // the headroom the alert exists to spend.
+    // starts when its targets have never synced at all. With the default
+    // refresh window, a CRL copy still has about a third of its lifetime or
+    // more left when this fires, which is the headroom the alert exists to
+    // spend; a shorter crl_refresh_before_sec, or disable_crl_refresh, can
+    // leave less. Until it is fixed, that copy lacks any revocation made since.
     fileExportStaleFor: '5m',
 
     // A configured managed certificate that has never been issued at all. The

@@ -321,6 +321,24 @@ longer.
 If you put `readTimeout` in the DSN to prevent this, you can remove it. It
 [also ends any statement that takes longer](storage-backends/sql.md#mysql--mariadb-backend).
 
+### The CRL is valid for 5 years by default
+
+With `crl_validity_days` unset, a CRL was valid for 30 days. It is now valid for 5
+years (1825 days), as OpenVox Server's is
+([#930](https://github.com/voxpupuli/vx-cadno/issues/930)). The default of
+`vx-cadno-ctl import --crl-validity-days` changes with it.
+
+**This takes effect the first time you start v1.0.0-beta2**, not at the next
+revocation. vx-cadno re-signs a CRL once less than a third of the configured
+lifetime remains, and a 30-day CRL is always inside a third of 5 years. If you set
+`crl_refresh_before_sec` or `disable_crl_refresh`, the CRL keeps its dates until it
+is next re-signed.
+
+To stay on 30 days, which is [recommended](configuration.md#recommended-configuration),
+set `crl_validity_days: 30` on every replica before you upgrade. If you have already
+upgraded, set it, restart every replica and only then run `vx-cadno-ctl
+reissue-crl`: a replica still on the default would sign the CRL for 5 years again.
+
 ### Repository and signing identities
 
 The repository is now `voxpupuli/vx-cadno`. GitHub redirects links to the old
@@ -474,7 +492,8 @@ before you upgrade.
   is `-1` where it is [how the setting spells "use the
   default"](configuration.md#config-file). v1.0.0-beta1 read a negative as the
   default, so `crl_validity_days: -5` ran with a 30-day CRL. Remove the setting
-  to keep running as you were. Do not replace the value with `0` in
+  to keep running as you were, except that `crl_validity_days` now [needs
+  `30`](#the-crl-is-valid-for-5-years-by-default) for that. Do not replace the value with `0` in
   `ca_path_length`, `csr_rate_limit`, `ocsp_rate_limit`,
   `ca_signing_concurrency` or `superseded_cert_revoke_after_sec`, where it means
   something else: in the two rate limits it switches the limit off. `verbosity`

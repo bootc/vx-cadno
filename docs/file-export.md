@@ -185,10 +185,13 @@ another replica's own checks
 **The previous file is kept**
 ([why](development/design-notes.md#keeping-a-stale-exported-file)). A stale CRL copy is a problem, because Puppet's
 default `certificate_revocation = chain` fails closed once the copy passes its
-NextUpdate. On the default `crl_validity_days` (30, re-signed when 10 remain) a
-copy that stops updating still has days of validity left. The export logs the
-failure at `WARN` (`File export failed for target`, naming the path), counts
-it, and tries again on the next interval. vx-cadno keeps serving.
+NextUpdate. Until then it goes on being accepted without the revocations made
+since. On the default `crl_validity_days` (5 years, re-signed when a third
+remains) that is about 20 months or more, and at
+[30 days](configuration.md#recommended-configuration) about 10 days or more.
+
+The export logs the failure at `WARN` (`File export failed for target`, naming the
+path), counts it, and tries again on the next interval. vx-cadno keeps serving.
 
 The same applies when the material cannot be read from storage: a CRL that
 cannot be read fails only the CRL targets, and an empty material is never

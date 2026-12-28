@@ -129,7 +129,7 @@ type CA struct {
 	CRLURLs []string
 
 	// CRLValidityDays overrides the default CRL validity window. Zero uses the
-	// built-in default (30 days).
+	// built-in default (CRLValidity, 5 years).
 	CRLValidityDays int
 
 	// KeyPassphrase configures how the CA private key is encrypted at rest.

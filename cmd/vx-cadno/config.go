@@ -264,7 +264,7 @@ func byteCountOrDefault(key, raw string, fallback int64) (int64, string) {
 // defaultCRLRefreshInterval is how often the background job checks whether the
 // CRL needs re-signing when the operator has not configured an interval. One
 // hour is frequent enough to act well within the default refresh window (a
-// third of the 30-day CRL validity) while imposing negligible load.
+// third of the CRL validity, so 10 days even for a 30-day CRL) while imposing negligible load.
 const defaultCRLRefreshInterval = time.Hour
 
 // crlRefreshInterval resolves how often the background job checks the CRL,
