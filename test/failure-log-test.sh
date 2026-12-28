@@ -402,10 +402,10 @@ FAKE_COMPOSE_STDERR=''
 # Every harness, not just one
 # ═════════════════════════════════════════════════════════════════════════════
 # Issue #281 existed in two copies and a fix to one would have left the other.
-# These check the fix reached every call site, the round trip's included, and
+# These check the fix reached every call site, Migration's suites included, and
 # that none kept a private tail-only dump alongside the shared one.
 for _harness in test/backends/redis-stack.sh test/puppet/puppet-stack.sh \
-        test/roundtrip/roundtrip.sh; do
+        test/roundtrip/roundtrip.sh test/ca-cli/ca-cli.sh; do
     if grep -q 'failure_log_dump' "$_here/../$_harness"; then
         pass "$_harness dumps through the shared helper"
     else

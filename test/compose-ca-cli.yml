@@ -1,0 +1,48 @@
+# The real `puppetserver ca` command against a running vx-cadno.
+#
+# Topology
+# --------
+#   vx-cadno - vx-cadno over TLS, with autosigning off so that requests wait.
+#   cli      - the OpenVox Server image, for the `puppetserver ca` command in
+#              it. OpenVox Server itself is never started.
+#
+# The digest pins the command's version as well as the server's. Keep it equal
+# to the one in compose-migration.yml and compose-roundtrip.yml: the job that
+# runs all three then pulls the image once.
+#
+# Usage (from project root):
+#   mage test:migration       # runs this after the round-trip suite
+#   bash test/ca-cli/ca-cli.sh
+
+name: vx-cadno-ca-cli
+
+services:
+
+  vx-cadno:
+    build:
+      context: ..
+      dockerfile: test/Dockerfile.run
+    image: vx-cadno-integ:latest
+    hostname: vx-cadno
+    # Every certificate the suite starts with is made here, before vx-cadno
+    # listens: its own, one that carries pp_cli_auth, and one that does not. No
+    # name is on an allow list, so pp_cli_auth alone makes an administrator.
+    entrypoint: ["/bin/bash", "-euc"]
+    command:
+      - |
+        vx-cadno-ctl setup --cadir=/data --hostname=vx-cadno
+        mkdir /tmp/tls
+        mint() {
+            vx-cadno generate --cadir=/data --ttl=24h --certname="$$1" \
+                --key-out="/tmp/tls/$$1.key" --cert-out="/tmp/tls/$$1.pem" "$${@:2}"
+        }
+        mint vx-cadno --dns=vx-cadno,localhost
+        mint cli-admin --pp-cli-auth
+        mint cli-ordinary
+        exec vx-cadno --cadir=/data --host=0.0.0.0 --port=8140 \
+            --tls-cert=/tmp/tls/vx-cadno.pem --tls-key=/tmp/tls/vx-cadno.key
+
+  cli:
+    image: ghcr.io/openvoxproject/openvoxserver:9.3.0@sha256:5e8e253365193d004998b0e78ed0702698bec2a2e202c462a45a231fd5dd7a97
+    entrypoint: ["sleep", "infinity"]
+    init: true

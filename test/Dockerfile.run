@@ -24,24 +24,24 @@ FROM docker.io/library/debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8
 # docker/puppet/ca-entrypoint-redis.sh, and test/fixture-commands.sh itself,
 # which uses mktemp, rm, sort, tr and sed -- though the suites call those
 # heavily too, so the helper is an additional consumer rather than the reason
-# any of them is declared. Three more --
-# test/puppet/puppet-stack.sh, test/backends/redis-stack.sh and
-# test/roundtrip/roundtrip.sh -- run on the host and reach in with
-# `compose exec`, which is why `sh` matters below even though nothing in the
-# image's own scripts uses it.
+# any of them is declared. Four more --
+# test/puppet/puppet-stack.sh, test/backends/redis-stack.sh,
+# test/roundtrip/roundtrip.sh and test/ca-cli/ca-cli.sh -- run on the host and
+# reach in with `compose exec`. Two of them run `sh` that way, which is why it
+# matters below even though nothing in the image's own scripts uses it.
 #
 #   bash             the interpreter every in-container script is invoked with
 #   coreutils        basename cat chmod cp cut date dirname head ls mkdir
 #                    mktemp rm seq sleep sort tail touch tr wc
 #   curl             HTTP API exercise, and the `curl` healthcheck of every
 #                    test/compose*.yml service built from this file that declares
-#                    one -- all but compose-migration.yml's test-runner,
-#                    which has no healthcheck. Stated as a property rather
+#                    one -- all but compose-migration.yml's test-runner and
+#                    compose-ca-cli.yml's vx-cadno. Stated as a property rather
 #                    than a list because an enumeration here was already wrong
 #                    once, and quantified over the services that have one so it
 #                    stays true when a seventh arrives
-#   dash             /bin/sh, which the three host-side suites exec into this
-#                    image, as do the CMD-SHELL healthchecks. What they run
+#   dash             /bin/sh, which redis-stack.sh and roundtrip.sh exec into
+#                    this image, as do the CMD-SHELL healthchecks. What they run
 #                    through it is POSIX sh, not bash
 #   diffutils        `diff`, in integration-compose.sh's import assertion
 #   findutils        `find`, over the migrated signed-cert directory

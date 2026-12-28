@@ -291,9 +291,9 @@ adding one without bumping the count fails the size check; leaving it out of
 `_expected_contract` fails `mage test:fixtureCommands`. Six scripts run in the image —
 `test/integration-compose.sh`, `test/migration/migration-test.sh`, the
 `test/migration/http-helpers.sh` it sources, the two
-`docker/puppet/ca-entrypoint*.sh`, and `test/fixture-commands.sh` itself — and three
-more, `test/puppet/puppet-stack.sh`, `test/backends/redis-stack.sh` and
-`test/roundtrip/roundtrip.sh`, reach into it from the host with `compose exec`.
+`docker/puppet/ca-entrypoint*.sh`, and `test/fixture-commands.sh` itself — and four
+more, `test/puppet/puppet-stack.sh`, `test/backends/redis-stack.sh`,
+`test/roundtrip/roundtrip.sh` and `test/ca-cli/ca-cli.sh`, reach into it from the host with `compose exec`.
 
 A `Bail out!` naming an absent command means one of two things: the package was
 never declared, or the base image dropped it. The image is built on Debian,

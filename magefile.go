@@ -10312,8 +10312,8 @@ func (Test) Bench() error {
 //
 // Runs on the host in under a second and needs no container runtime, so it is
 // a separate target rather than a step inside Puppet or BackendsRedis -- both
-// of which it covers, since both harnesses share the helper, as does the
-// round-trip suite Migration runs. CI runs it in the
+// of which it covers, since both harnesses share the helper, as do the
+// round-trip and `puppetserver ca` suites Migration runs. CI runs it in the
 // unit job, in parallel with those two rather than gating them; the note on
 // that step in ci.yml says why gating would be the wrong trade here.
 func (Test) FailureLogHelpers() error {
@@ -10387,11 +10387,14 @@ func (Test) MigrationHelpers() error {
 // vx-cadno, then verifies that the migrated CA can serve old certs, sign new
 // ones, revoke, and clean. The second hands one cadir between OpenVox Server
 // and vx-cadno and back twice, with each issuing and revoking on what the
-// other left (test/roundtrip/roundtrip.sh). It runs even when the first fails,
-// so a red job reports both.
+// other left (test/roundtrip/roundtrip.sh). The third runs the real
+// `puppetserver ca` command from that image against vx-cadno
+// (test/ca-cli/ca-cli.sh). Each runs even when an earlier one fails, so a red
+// job reports them all.
 //
 // Requires a container runtime and network access to pull the pinned
-// ghcr.io/openvoxproject/openvoxserver image both compose files name, on first run.
+// ghcr.io/openvoxproject/openvoxserver image all three compose files name, on
+// first run.
 func (Test) Migration() error {
 	mg.Deps(Build{}.All)
 	fmt.Println("Building compose images for migration test...")
@@ -10414,7 +10417,10 @@ func (Test) Migration() error {
 	fmt.Println("Running OpenVox Server round-trip tests...")
 	rtErr := sh.RunV("bash", "test/roundtrip/roundtrip.sh")
 
-	return errors.Join(err, rtErr)
+	fmt.Println("Running puppetserver ca command tests...")
+	cliErr := sh.RunV("bash", "test/ca-cli/ca-cli.sh")
+
+	return errors.Join(err, rtErr, cliErr)
 }
 
 // BackendsRedis builds the vx-cadno image and runs the full Puppet stack
