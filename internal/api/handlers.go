@@ -281,7 +281,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz/ready", s.handleReady)
 	mux.HandleFunc("GET /healthz/startup", s.handleStartup)
 
-	// The trapperkeeper status paths `puppetserver ca` probes, bare paths only.
+	// Two of OpenVox Server's trapperkeeper status paths, bare paths only.
+	// `puppetserver ca` probes /status/v1/simple/ca; /status/v1/simple is served
+	// to match OpenVox Server.
 	// /status/v1/services is deliberately not served: the tool reads a server
 	// version there, and vx-cadno has no OpenVox Server version to report.
 	mux.HandleFunc("GET "+statusSimplePath, handleStatusSimple)

@@ -704,9 +704,11 @@ readiness `503` held for `crl_chain.urls` adds
 
 ## Server status
 
-`puppetserver ca` asks this before its offline commands edit the CA directory,
-and refuses them when the body is `running`. The paths are OpenVox Server's, are
-served at bare paths only, and require no client certificate.
+`puppetserver ca` asks for `/status/v1/simple/ca` before `delete`, `prune`,
+`generate --ca-client` and `migrate` change the CA directory, and refuses them
+when the body is `running`. Its `setup`, `import` and `enable --infracrl` do not
+ask. The paths are OpenVox Server's, are served at bare paths only, and require
+no client certificate.
 
 | Method | Path | Description |
 | --- | --- | --- |

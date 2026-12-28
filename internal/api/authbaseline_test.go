@@ -673,8 +673,8 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 			baseline:    "519159eccf9d9fbf",
 		},
 		{
-			// Public, as in OpenVox Server's auth.conf: `puppetserver ca` asks
-			// with no certificate whether the CA directory is in use.
+			// Public, as in OpenVox Server's auth.conf. Served to match it:
+			// `puppetserver ca` asks only for /status/v1/simple/ca.
 			name: "public: query the status summary", method: "GET", path: "/status/v1/simple", bareOnly: true,
 			denied: map[string]bool{
 				"none": false, "own-ca-plain": false, "own-ca-allowlisted": false,
