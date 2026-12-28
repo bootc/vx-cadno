@@ -134,7 +134,8 @@ type routeCase struct {
 	method string
 	path   string
 	// bareOnly marks a route Routes() registers without a /puppet-ca/v1 form,
-	// so the two prefix specs leave it out.
+	// so the prefixed table leaves it out and the registration spec checks that
+	// the prefixed form is not served.
 	bareOnly bool
 	// denied maps clientClass.name to whether the middleware rejects it.
 	denied map[string]bool
@@ -926,15 +927,23 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 		// exactly like an authorisation failure.
 		adminKey := newRSAKeyPool(1)[0]
 
-		var missing []string
+		var missing, unexpected []string
 		for _, route := range routes {
-			if route.bareOnly {
-				continue
-			}
 			req := httptest.NewRequest(route.method, "/puppet-ca/v1"+route.path, strings.NewReader(""))
 			req = withClientCert(req, clientCertFromKey(adminKey, "puppet-server", caCert, caKey, false, false))
 			rec := httptest.NewRecorder()
 			scratchMux.ServeHTTP(rec, req)
+			// A bareOnly row is left out of the prefixed table on the claim that
+			// it has no prefixed form, so hold it to that: only the mux's own 404
+			// shows that nothing is registered there.
+			if route.bareOnly {
+				if rec.Code != http.StatusNotFound ||
+					!strings.Contains(rec.Body.String(), "404 page not found") {
+					unexpected = append(unexpected, fmt.Sprintf("  %s /puppet-ca/v1%s (code=%d body=%q)",
+						route.method, route.path, rec.Code, strings.TrimSpace(rec.Body.String())))
+				}
+				continue
+			}
 			// Two ways the mux reports "no such registration", and both matter.
 			// A bare 404 is ambiguous, because the handlers return one for an
 			// absent subject, which several of these routes legitimately do
@@ -965,6 +974,9 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 		Expect(missing).To(BeEmpty(),
 			"these prefixed paths returned 404, so the prefix is no longer registered "+
 				"for them:\n%s", strings.Join(missing, "\n"))
+		Expect(unexpected).To(BeEmpty(),
+			"these rows are marked bareOnly, but their prefixed form did not return the mux's own 404:\n%s",
+			strings.Join(unexpected, "\n"))
 	})
 
 	It("pins what each client class is, not merely what it is called", func() {

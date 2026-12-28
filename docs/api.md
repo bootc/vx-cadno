@@ -5,7 +5,7 @@ For operators and client authors who call vx-cadno over HTTP. Part of the [vx-ca
 `vx-cadno` implements the same HTTP API that OpenVox and Puppet agents, and the
 `puppetserver ca` / `puppet ssl` tooling, already use: the Puppet CA API.
 
-All endpoints except the [health probes](#health-probes) are served under both the bare path and `/puppet-ca/v1/<path>`, so vx-cadno can be used directly by agents or placed behind a proxy that strips the prefix.
+All endpoints except the [health probes](#health-probes) and [server status](#server-status) are served under both the bare path and `/puppet-ca/v1/<path>`, so vx-cadno can be used directly by agents or placed behind a proxy that strips the prefix.
 
 ## When storage fails
 
@@ -910,7 +910,7 @@ An existing holder can still obtain a *fresh certificate* carrying the grant, be
 
 ## Differences from OpenVox Server
 
-The routes OpenVox Server also serves are checked against responses recorded from OpenVox Server 8.14.1: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
+The Puppet CA API routes OpenVox Server also serves are checked against responses recorded from OpenVox Server 8.14.1: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
 
 - The status code must match, and where OpenVox Server sent a body, so must its media type (parameters such as `charset` aside).
 - Every JSON field OpenVox Server sent must be present, with the same JSON type. vx-cadno may add fields, and routes.

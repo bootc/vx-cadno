@@ -96,19 +96,19 @@ func NewExporter(c *ca.CA, role string, opts ...Option) *Exporter {
 			Namespace: namespace,
 			Subsystem: "http",
 			Name:      "requests_in_flight",
-			Help:      "Number of HTTP requests currently being served on vx-cadno's API listener (the Puppet CA API, OCSP and health probes).",
+			Help:      "Number of HTTP requests currently being served on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status).",
 		}),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: namespace,
 			Subsystem: "http",
 			Name:      "requests_total",
-			Help:      "Total number of HTTP requests handled on vx-cadno's API listener (the Puppet CA API, OCSP and health probes), by method and response code.",
+			Help:      "Total number of HTTP requests handled on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status), by method and response code.",
 		}, []string{"method", "code"}),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: namespace,
 			Subsystem: "http",
 			Name:      "request_duration_seconds",
-			Help:      "HTTP request latency on vx-cadno's API listener (the Puppet CA API, OCSP and health probes), by method and response code.",
+			Help:      "HTTP request latency on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status), by method and response code.",
 			Buckets:   prometheus.DefBuckets,
 		}, []string{"method", "code"}),
 	}

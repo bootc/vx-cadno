@@ -72,9 +72,9 @@ seconds since the Unix epoch, the Prometheus convention for
 | --- | --- |
 | `go_*{role}` | Go runtime metrics (goroutines, GC, memory, `go_gc_gomemlimit_bytes`) from the standard Go collector, for each process with a Go runtime to report: the `frontend` and the `signer`, or the `single-process` server. See [one series per process](#one-series-per-process). |
 | `process_*{role}` | Process metrics (CPU, resident memory, open FDs) for the process serving `/metrics` where the platform supports them, and for the `launcher` and the `signer` on Linux. See [one series per process](#one-series-per-process). |
-| `vx_cadno_http_requests_total{method,code}` | Total requests on vx-cadno's API listener (the Puppet CA API, OCSP and health probes), by HTTP method and response code. `PUT` `400`s include [duplicate certificate requests](configuration.md#duplicate-certificate-requests), which an agent waiting to be signed or cleaned sends on every poll. A `PUT` `400` rate is therefore not on its own a sign of malformed CSRs; [`vx_cadno_csr_duplicate_refusals_total`](#csr-submissions) counts them apart. |
-| `vx_cadno_http_request_duration_seconds{method,code}` | Latency histogram of requests on vx-cadno's API listener (the Puppet CA API, OCSP and health probes). |
-| `vx_cadno_http_requests_in_flight` | Requests currently being served on vx-cadno's API listener (the Puppet CA API, OCSP and health probes). |
+| `vx_cadno_http_requests_total{method,code}` | Total requests on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status), by HTTP method and response code. `PUT` `400`s include [duplicate certificate requests](configuration.md#duplicate-certificate-requests), which an agent waiting to be signed or cleaned sends on every poll. A `PUT` `400` rate is therefore not on its own a sign of malformed CSRs; [`vx_cadno_csr_duplicate_refusals_total`](#csr-submissions) counts them apart. |
+| `vx_cadno_http_request_duration_seconds{method,code}` | Latency histogram of requests on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status). |
+| `vx_cadno_http_requests_in_flight` | Requests currently being served on vx-cadno's API listener (the Puppet CA API, OCSP, health probes and server status). |
 
 > HTTP request metrics are intentionally not labelled by URL path:
 > vx-cadno's API paths embed per-node subjects (e.g.
