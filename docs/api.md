@@ -254,6 +254,15 @@ together is left out.
 `PUT /certificate_request/{subject}` answers `200 OK` when the CSR is accepted,
 whether it was autosigned immediately or queued for manual signing.
 
+A certificate signed from a CSR has one subject attribute, the Common Name, set
+to the certname, as with OpenVox Server. This holds however it is signed: by
+hand, with a `cert_ttl`, in bulk or by autosign. Any other attribute in the
+request's subject (O, OU, a second CN and so on) is left out, and the request is
+not refused for it. vx-cadno logs one `WARN` record for such a submission, and
+another when an operator signs it, with the number of attributes it drops and up
+to 16 of their distinct OIDs, never their values. An autosign policy still sees
+the request as it was submitted.
+
 It answers `400 Bad Request` for a CSR that cannot be decoded or parsed, whose
 signature does not verify, or whose Common Name does not match the subject in
 the path. It answers the same for a subject that already holds a CSR or a
@@ -408,7 +417,7 @@ Either way the new certificate recreates the presented one, as OpenVox Server's 
 - CRL distribution points and authority information access, taken from vx-cadno's current `crl_url` and `ocsp_url` (see [configuration](configuration.md)), so a renewed certificate points wherever vx-cadno publishes today;
 - basic constraints, which mark every certificate vx-cadno renews as a leaf.
 
-The subject is re-encoded the way vx-cadno encodes every subject it issues, so a certificate vx-cadno issued keeps it byte for byte. One issued under an imported CA key by earlier software keeps its common attributes (CN, O, OU, C and the like) and loses any other, such as DC or emailAddress.
+The subject is re-encoded the way vx-cadno encodes every subject it issues, so a certificate vx-cadno issued keeps it byte for byte. One issued under an imported CA key by earlier software keeps its common attributes (CN, O, OU, C and the like) and loses any other, such as DC or emailAddress. So a certificate signed with more than a CN, by an earlier release or other software, keeps those attributes each time it is renewed; see [upgrading](upgrading.md#certificates-signed-from-a-csr-carry-only-the-common-name) to find and replace one.
 
 Renewal, here and [by an operator](#renewal-by-an-operator), does not refuse a certname ending in `.` or `-`, which [CSR submission](#csr-management) and every other issuing route do. OpenVox Server's renewal behaves the same way: it reissues a name already issued rather than creating one. So a certificate issued under such a name before vx-cadno refused them keeps renewing; to retire one, revoke or clean it rather than waiting for it to expire.
 

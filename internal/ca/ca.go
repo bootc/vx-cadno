@@ -141,7 +141,7 @@ type CA struct {
 	// When true, the key is encrypted using the resolved passphrase.
 	EncryptCAKey bool
 
-	// PromoteCNToSAN, when true (the default), adds the CSR's Common Name as a
+	// PromoteCNToSAN, when true (the default), adds the certname as a
 	// DNS Subject Alternative Name when the CSR carries no DNS SAN, whatever IP,
 	// email or URI SANs it carries. RFC 2818 §3.1 deprecated CN-based hostname
 	// verification in favour of the SAN extension; modern TLS clients (Go

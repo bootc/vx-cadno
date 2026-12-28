@@ -811,13 +811,15 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 		URIs:           csr.URIs,
 	}
 	// RFC 2818 §3.1: TLS clients match the server name against SANs, not the
-	// CN. When the CSR carries no DNS SAN and promotion is enabled, add the CN
-	// as one so that the issued certificate works with modern TLS stacks. Keyed
+	// CN. When the CSR carries no DNS SAN and promotion is enabled, add the
+	// issued CN as one so that the certificate works with modern TLS stacks. That
+	// is the certname, never the CSR's own CN: a request copied into the store may
+	// name another, which checkSubjectAltNames would not have seen. Keyed
 	// on DNS names rather than on every kind, deliberately: a certificate
 	// holding only an IP SAN still cannot be verified by hostname, and
 	// upstream adds the CN unconditionally.
-	if c.PromoteCNToSAN && len(sans.DNSNames) == 0 && csr.Subject.CommonName != "" {
-		sans.DNSNames = []string{csr.Subject.CommonName}
+	if c.PromoteCNToSAN && len(sans.DNSNames) == 0 {
+		sans.DNSNames = []string{subject}
 	}
 
 	// SECURITY: Copy Puppet OID extensions from the CSR, excluding
@@ -832,7 +834,18 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 		}
 	}
 
-	certPEM, err := c.issueLeafLocked(ctx, subject, csr.Subject, csr.PublicKey, sans, extraExtensions, nil, ttl)
+	// A request copied into the store, or pending since before SaveRequest
+	// warned, has had no record of this. An autosigned one has just had it.
+	if approved == nil {
+		warnDroppedSubjectAttributes(subject, csr)
+	}
+
+	// SECURITY: the subject is the validated certname and nothing else, as
+	// OpenVox Server issues it. Nothing vets the CSR's other attributes, and a
+	// relying party that trusts the CA certificate may read O or OU as a group.
+	// Never pass csr.Subject here.
+	// NIST 800-53: AC-6 (Least Privilege), SI-10 (Information Input Validation)
+	certPEM, err := c.issueLeafLocked(ctx, subject, pkix.Name{CommonName: subject}, csr.PublicKey, sans, extraExtensions, nil, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -1445,6 +1458,48 @@ func (c *CA) CleanMultiple(ctx context.Context, subjects []string) CleanResult {
 	return result
 }
 
+// The bounds on what SaveRequest logs about the subject attributes of a CSR:
+// how many distinct OIDs, and how many arcs of each.
+const (
+	maxLoggedOIDs    = 16
+	maxLoggedOIDArcs = 32
+)
+
+// warnDroppedSubjectAttributes logs one WARN when csr's subject holds anything
+// but subject as its CN, since signing issues the CN alone. OIDs only: the
+// values are the requester's own text. SECURITY: submission is
+// unauthenticated, so it is one record however many attributes there are,
+// and both the OIDs listed and each one's length are bounded. Searching at
+// most maxLoggedOIDs entries keeps the pass linear.
+func warnDroppedSubjectAttributes(subject string, csr *x509.CertificateRequest) {
+	var droppedOIDs []string
+	dropped, cnKept := 0, false
+	for _, attr := range csr.Subject.Names {
+		if !cnKept && attr.Type.Equal(oidCommonName) && attr.Value == subject {
+			cnKept = true
+			continue
+		}
+		dropped++
+		if len(droppedOIDs) == maxLoggedOIDs {
+			continue
+		}
+		// crypto/x509 bounds each arc of an OID but not their number.
+		var oid string
+		if len(attr.Type) > maxLoggedOIDArcs {
+			oid = attr.Type[:maxLoggedOIDArcs].String() + "..."
+		} else {
+			oid = attr.Type.String()
+		}
+		if !slices.Contains(droppedOIDs, oid) {
+			droppedOIDs = append(droppedOIDs, oid)
+		}
+	}
+	if dropped > 0 {
+		slog.Warn("CSR contains subject attributes that will be dropped",
+			"subject", subject, "oids", droppedOIDs, "dropped", dropped)
+	}
+}
+
 // SaveRequest validates, persists the CSR, and triggers autosigning if configured.
 //
 // A subject that already has a pending CSR, a signed certificate or a revoked
@@ -1499,6 +1554,8 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 				"subject", subject, "oid", ext.Id.String())
 		}
 	}
+
+	warnDroppedSubjectAttributes(subject, csr)
 
 	slog.Debug("Received CSR", "subject", subject)
 

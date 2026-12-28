@@ -155,6 +155,68 @@ the command again on vx-cadno refuses, and tells you that no stored CRL was sign
 by either certificate. Do not delete the CRL. [Restore the old public
 key](operator-cli.md#import-ca-cert---force-replacing-the-ca-certificate) first.
 
+### Certificates signed from a CSR carry only the Common Name
+
+Earlier releases copied the CSR's subject into the certificate, so an agent
+could put an O, OU, C or similar attribute of its own choosing there. Nothing
+checked it, and a service that trusts the CA certificate and reads O or OU as a
+group would have believed it. Newly signed certificates now carry the CN alone,
+as OpenVox Server's do. An OpenVox agent's own request names nothing but the CN.
+If your own tooling builds requests with other subject attributes and something
+relies on them, newly signed certificates no longer have them. To find that
+tooling after you upgrade, search the vx-cadno log for the `WARN` record `CSR
+contains subject attributes that will be dropped`. Its `subject` is the certname
+in the request and its `oids` are the attributes left out. It is written when a
+request is submitted, and again when an operator signs it.
+
+Certificates already issued do not change, and renewing one
+[keeps its subject](api.md#certificate-renewal). To find them, list every signed
+certificate whose subject is not just its name. Run this where `vx-cadno-ctl` is
+configured, with your server's address and a copy of the CA certificate:
+
+```bash
+vx-cadno-ctl list --all |
+  awk '$2 == "signed" { gsub(/"/, "", $1); print $1 }' |
+  while read -r name; do
+    subject=$(curl -sSf --cacert ca.pem \
+      "https://puppet.example.com:8140/puppet-ca/v1/certificate/$name" |
+      openssl x509 -noout -subject -nameopt RFC2253)
+    [ "$subject" = "subject=CN=$name" ] || printf '%s: %s\n' "$name" "$subject"
+  done
+```
+
+This reads only the newest certificate for each name listed as `signed`. Other
+certificates with such a subject can still be valid when it prints nothing. It
+cannot show:
+
+- an older, unexpired certificate of a name that has a newer one. This is most
+  likely with `allow_duplicate_certs: true`, where signing a second request
+  leaves the first certificate valid;
+- a certificate of a name you revoked or cleaned on beta1, which could leave an
+  older one valid.
+
+vx-cadno does not keep those certificates, so their subjects cannot be checked.
+Find the names with an unexpired serial that is not on the CRL, other than the
+one in use, and revoke those serials: [Revoking by name covers every certificate
+the name holds](#revoking-by-name-covers-every-certificate-the-name-holds) gives
+the steps.
+
+To replace a certificate the command did print, clean its name, which revokes
+every unexpired certificate the name holds, then have the node submit a new
+request:
+
+```bash
+# On the host running vx-cadno-ctl
+vx-cadno-ctl clean --certname agent.example.com
+
+# On that node
+puppet ssl clean
+puppet ssl bootstrap
+```
+
+Until it expires, the old certificate is still accepted by any service that does
+not check the CRL.
+
 ### PostgreSQL and MySQL: stop every replica before you upgrade
 
 The keys and names the SQL backends lock with now derive from the new name.
