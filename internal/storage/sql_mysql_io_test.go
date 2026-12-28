@@ -19,9 +19,11 @@ package storage
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -55,8 +57,10 @@ type fakeMySQL struct {
 	silentAfterRow     bool
 	// stopReading leaves everything after the login unread.
 	stopReading bool
-	// refuse answers a statement containing it with an error.
-	refuse string
+	// refuse answers a statement containing it with an error, whose number is
+	// refuseWith, or 1105 (ER_UNKNOWN_ERROR) without one.
+	refuse     string
+	refuseWith uint16
 	// hangUpAt closes the connection in place of answering a statement containing
 	// it, and hangUpAfter once it has answered one.
 	hangUpAt    string
@@ -192,7 +196,8 @@ func (f *fakeMySQL) serve(conn net.Conn) bool {
 		}
 		switch {
 		case f.refuse != "" && strings.Contains(query, f.refuse):
-			send("\xff\x51\x04#HY000refused")
+			number := cmp.Or(f.refuseWith, 1105)
+			send("\xff" + string([]byte{byte(number), byte(number >> 8)}) + "#HY000refused")
 		case !strings.HasPrefix(query, "SELECT"):
 			send(ok)
 		case strings.Contains(query, "version()"), strings.Contains(query, "LOCK"):
@@ -566,11 +571,47 @@ var _ = Describe("MySQL I/O limits", func() {
 			})).To(MatchError(And(ourLimit, Not(unknown))))
 		})
 
-		It("reports a refusal as one", func() {
-			err := commit(open(&fakeMySQL{refuse: "COMMIT"}, ""))
-			Expect(err).To(MatchError(ContainSubstring("refused")))
-			Expect(err).NotTo(MatchError(unknown))
-		})
+		// What the server answered has to stay in the error either way: a
+		// deadlock is recognised by its number, and tried again.
+		answered := func(number uint16) error {
+			err := commit(open(&fakeMySQL{refuse: "COMMIT", refuseWith: number}, ""))
+			var answer *mysqldriver.MySQLError
+			Expect(errors.As(err, &answer)).To(BeTrue(), "got %v", err)
+			Expect(answer.Number).To(Equal(number))
+			return err
+		}
+
+		DescribeTable("reports a refusal as one",
+			func(number uint16) { Expect(answered(number)).NotTo(MatchError(unknown)) },
+			Entry("the first number after the operating system's", uint16(1000)),
+			Entry("an error with no number of its own", uint16(1105)),
+			Entry("a lock wait timeout", uint16(1205)),
+			Entry("a deadlock", uint16(1213)),
+			Entry("a server that is read-only", uint16(1290)),
+			Entry("the last number before the client library's", uint16(1999)),
+			Entry("the first number after them", uint16(3000)),
+			Entry("a replication group that rolled it back", uint16(3101)),
+		)
+
+		DescribeTable("says that the outcome is unknown when the answer does not settle it",
+			func(number uint16) { Expect(answered(number)).To(MatchError(unknown)) },
+			Entry("the server could not use a file", uint16(29)),
+			Entry("the last of the operating system's numbers", uint16(999)),
+			Entry("the server could not open a file", uint16(1016)),
+			Entry("the server could not write a file", uint16(1026)),
+			Entry("the server is shutting down", uint16(1053)),
+			Entry("the server could not name the next binary log", uint16(1098)),
+			Entry("an error during the commit", uint16(1180)),
+			Entry("the statement was interrupted", uint16(1317)),
+			Entry("MySQL is stopping because it cannot write the binary log", uint16(1598)),
+			Entry("ProxySQL ended it at its own time limit", uint16(1907)),
+			Entry("the session was killed, by MariaDB or MaxScale", uint16(1927)),
+			Entry("the statement ran out of time, on MariaDB", uint16(1969)),
+			Entry("the first of the client library's numbers", uint16(2000)),
+			Entry("the server had gone away", uint16(2006)),
+			Entry("the server was lost during the statement", uint16(2013)),
+			Entry("the last of the client library's numbers", uint16(2999)),
+		)
 
 		It("does not claim it for a commit that could not be sent", func() {
 			conn, err := open(&fakeMySQL{}, "").db.Conn(bg)

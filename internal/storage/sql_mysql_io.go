@@ -185,12 +185,41 @@ func (t *mysqlTx) Commit() error {
 	usable := t.conn.IsValid()
 	t.conn.netConn.allow(context.Background())
 	err := t.conn.netConn.nameLimit(t.Tx.Commit())
-	var refused *mysqldriver.MySQLError
-	if err == nil || t.readOnly || !usable || errors.Is(err, driver.ErrBadConn) || errors.As(err, &refused) {
+	if err == nil || t.readOnly || !usable || errors.Is(err, driver.ErrBadConn) || refusedByMySQL(err) {
 		// Saved; nothing to save; never sent; or answered, with a refusal.
 		return err
 	}
 	return fmt.Errorf("the database did not confirm the commit, so the change may or may not have been saved: %w", err)
+}
+
+// refusedByMySQL reports whether err is the server's answer that a commit was
+// not saved. Three kinds of answer do not say that: a proxy's, when it lost the
+// server; one that the session or the statement was ended; and one that the
+// server failed to write a file, which can be the binary log's next one, started
+// once the commit has been saved.
+func refusedByMySQL(err error) bool {
+	var answer *mysqldriver.MySQLError
+	if !errors.As(err, &answer) {
+		return false
+	}
+	switch answer.Number {
+	case 1016, // ER_CANT_OPEN_FILE
+		1026, // ER_ERROR_ON_WRITE
+		1053, // ER_SERVER_SHUTDOWN
+		1098, // ER_NO_UNIQUE_LOGFILE
+		1180, // ER_ERROR_DURING_COMMIT
+		1317, // ER_QUERY_INTERRUPTED, and ProxySQL's for a statement it killed
+		1598, // ER_BINLOG_LOGGING_IMPOSSIBLE, as MySQL shuts itself down
+		1907, // ProxySQL's for a statement it killed at its own time limit
+		1927, // MariaDB's ER_CONNECTION_KILLED, and MaxScale's for a session it ended
+		1969: // MariaDB's ER_STATEMENT_TIMEOUT
+		return false
+	}
+	// Below 1000 are the server's errors from the operating system, for files.
+	// From 2000 to 2999 are those a client library finds by itself, such as 2006
+	// and 2013 for a lost server: no server sends them, but ProxySQL is a client
+	// of the server, and passes its own on.
+	return answer.Number >= 1000 && (answer.Number < 2000 || answer.Number > 2999)
 }
 
 func (t *mysqlTx) Rollback() error {
