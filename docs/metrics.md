@@ -696,7 +696,10 @@ record: a missing warning does not rule a client out, because the count restarts
 a minute after it began. The counter cannot name the client itself, since a
 label per client would be unbounded. Every request that adds to `revoke` also
 writes a [`certificate.revoked` audit event](configuration.md#audit-events),
-whatever the rate. Its `count` is of certificates, not nodes. See [monitoring
+whatever the rate. Its `count` is of certificates, not nodes. Both miss a request
+cut off before it finished, and a CRL write that took effect but was reported as
+failed: see [revocations without an audit
+event](configuration.md#revocations-without-an-audit-event). See also [monitoring
 destructive operations](ca-key-security.md#monitoring-destructive-operations).
 
 A failed step fails the clean, which answers `503` (a bulk clean lists the

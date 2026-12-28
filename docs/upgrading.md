@@ -677,7 +677,8 @@ An offline `vx-cadno generate` now prints `Certificate signed` on stderr too, or
 writes it to `logfile` when that file exists.
 
 A request to revoke or clean that takes a certificate out of service writes a new
-[audit event](configuration.md#audit-events), `event=certificate.revoked`.
+[audit event](configuration.md#audit-events), `event=certificate.revoked`, with
+[two exceptions](configuration.md#revocations-without-an-audit-event).
 
 ### Outbound requests
 

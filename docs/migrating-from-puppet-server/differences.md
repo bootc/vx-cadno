@@ -488,9 +488,12 @@ plan for:
   them to the event, so if revocations overlapped on a replica the log does not
   show for certain which client revoked which. A forced revocation by serial is
   the exception: its own record names the serial and the client. A renewal that
-  revokes the certificate it replaces writes no audit event.
-- A CSR turned away by the rate limiter or for an invalid certname does not get
-  the CSR record.
+  revokes the certificate it replaces writes no audit event, and [two other
+  cases](../configuration.md#revocations-without-an-audit-event) can leave one
+  out.
+- A CSR turned away by the rate limiter, or for a certname with characters
+  vx-cadno does not accept, does not get the CSR record. One refused only because
+  its certname ends in `.` or `-` does.
 
 The full list is in [records of issuance and
 changes](../configuration.md#records-of-issuance-and-changes).

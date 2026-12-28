@@ -48,7 +48,9 @@ const (
 
 	// CertificateRevoked is an API request to revoke or clean that took at
 	// least one certificate out of service: one record per request, however
-	// many it revoked, naming no certificate. A renewal that revokes the
+	// many it revoked, naming no certificate. It is written when the request
+	// finishes, so one cut off first writes none, and neither does a CRL write
+	// that took effect but was reported as failed. A renewal that revokes the
 	// certificate it replaces is not one. Attributes: client (client.cn and
 	// client.domain), client_ip, request ("revoke" or "clean") and count, the
 	// number of certificates revoked.

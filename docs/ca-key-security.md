@@ -558,13 +558,17 @@ level=WARN msg="High rate of destructive operations detected" role=frontend clie
 It counts nodes as the metric's `revoke` does, so one bulk clean (`PUT /clean`)
 that revokes six nodes logs it, once.
 
-Below that, every request to revoke or clean that revokes at least one
+Below that, a request to revoke or clean that revokes at least one
 certificate still writes a [`certificate.revoked` audit
-event](configuration.md#audit-events) naming the client, its address, what it
+event](configuration.md#audit-events) when it finishes, naming the client, its address, what it
 asked for and how many certificates it revoked. Search for it by `event`. What
 the client asked for is in `request`, which is `clean` for a clean that revoked, where the
 metric and the warning above say `operation=revoke`. A renewal that revokes the
-certificate it replaces writes none.
+certificate it replaces writes none. Nor does a request cut off before it
+finished, or one whose CRL write took effect but was reported as failed:
+[revocations without an audit
+event](configuration.md#revocations-without-an-audit-event) says what to search
+for instead.
 
 The count restarts a minute after a client's first revocation, so a burst that
 spans a restart can pass 5 without a warning. A missing warning does not prove

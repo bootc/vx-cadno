@@ -223,6 +223,11 @@ var _ = Describe("Operator log records at the default level", func() {
 			Expect(records(msg)).To(HaveLen(1))
 		})
 
+		It("records a submission refused only for how its certname ends", func() {
+			Expect(submit("node1.test.", "node1.test.")).To(Equal(http.StatusBadRequest))
+			Expect(only(msg)).To(HaveKeyWithValue("subject", "node1.test."))
+		})
+
 		It("records nothing for a subject that is not a valid certname", func() {
 			Expect(serve("PUT", base+"certificate_request/bad%0Aname", "")).To(Equal(http.StatusBadRequest))
 			Expect(records(msg)).To(BeEmpty())
