@@ -19,6 +19,16 @@ The commands use the paths and the `puppet` user of the
 [packages](systemd.md#installing-from-a-package). Change them if yours differ.
 On EL, `etc/default/vx-cadno` is `etc/sysconfig/vx-cadno`.
 
+<a id="on-beta1"></a>
+**On v1.0.0-beta1**, use the old names. In every command, path and unit name, write
+`openvox-ca` where this page has `vx-cadno`: `/etc/openvox-ca`, for example. The
+environment variables begin with `OPENVOX_CA_` instead of `VX_CADNO_`. The message
+for a new CA certificate and key is `CA bootstrapped`.
+
+Restore such a backup with v1.0.0-beta1 installed, because it has the configuration
+under the old name, and upgrade afterwards. If you have already upgraded, first [go
+back to v1.0.0-beta1](#going-back-to-v100-beta1).
+
 On Kubernetes, or in a container, the same things need a backup: the volume that
 holds the `cadir`, the Secrets that hold keys, certificates and passwords, and the
 configuration. The database commands apply there too. This page has no commands for
@@ -534,6 +544,32 @@ sudo systemctl enable vx-cadno       # a new host only: masking left it disabled
 Then unmask and start the other replicas. Run an agent on one node, and make a new
 backup. Once you no longer need them, delete the old CA directory and any copy you
 made on the way. They hold the CA key.
+
+## Going back to v1.0.0-beta1
+
+If you have upgraded and need to restore a backup you made on beta1, do this on every
+host first:
+
+1. Remove the `vx-cadno` package, without purging it. That stops vx-cadno and leaves
+   the store alone.
+2. On EL, move `/etc/sysconfig/vx-cadno` and `/etc/vx-cadno/ctl.yaml` aside. If they
+   are still there when you upgrade again, vx-cadno reads them and not beta1's.
+3. Mask the old service, and then install the v1.0.0-beta1 package:
+
+   ```bash
+   sudo systemctl mask --runtime openvox-ca
+   ```
+
+   `--runtime` matters. On Debian and Ubuntu the package removes an ordinary mask and
+   starts the service, which creates a new CA certificate and key if the store is
+   missing.
+4. Do [step 1](#1-stop-vx-cadno-everywhere) with the [old names](#on-beta1). That
+   includes turning off first-boot provisioning on any backend except `filesystem`.
+   Then remove the first mask, and go on from step 2:
+
+   ```bash
+   sudo systemctl unmask --runtime openvox-ca
+   ```
 
 ## What an older backup has missed
 
