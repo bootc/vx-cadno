@@ -785,6 +785,13 @@ var _ = Describe("the cited release", func() {
 	It("refuses an image built from any other release", func() {
 		Expect(checkCitedRelease(imagePrefix + "99.0.0-main@sha256:abc")).To(MatchError(ContainSubstring("move citedTag")))
 	})
+
+	It("is the release the API reference names", func() {
+		doc, err := os.ReadFile("../../../docs/api.md")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(doc)).To(ContainSubstring("recorded from OpenVox Server "+citedTag+":"),
+			"update the release named under Differences from OpenVox Server")
+	})
 })
 
 var _ = Describe("swapIn", func() {

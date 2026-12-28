@@ -1,6 +1,8 @@
 # Migrating from OpenVox Server (or Puppet Server) to vx-cadno
 
 For operators moving off OpenVox Server's built-in CA; the [README](../README.md) is the way to the rest of the documentation.
+If you are still deciding, start with [deciding whether to
+switch to vx-cadno](migrating-from-puppet-server/why-switch.md).
 
 This guide walks through replacing the certificate authority built into OpenVox
 Server (or Puppet Server) with `vx-cadno`. vx-cadno uses the same HTTP API
@@ -431,6 +433,10 @@ else updates the file there, and OpenVox Server would go on serving agents whose
 certificates you have revoked, for good. Restarting it does not help. See [how
 OpenVox Server gets its CRL](file-export.md#how-openvox-server-gets-its-crl).
 
+A copy that stops being refreshed also expires, within 30 days at the default
+settings, and connections checked against it then fail. See [CRL
+lifetime](migrating-from-puppet-server/differences.md#crl-lifetime).
+
 ### OpenVox Server on the same host as vx-cadno
 
 Have vx-cadno write the file, with a [file export](file-export.md). Add this to
@@ -591,7 +597,8 @@ The `vx-cadno-ctl` command for each `puppetserver ca` one. See
 
 ## Differences to be aware of
 
-Serial numbers, alternative names, duplicates, extensions and agent settings. See
+CRL lifetime, serial numbers, alternative names, duplicates, extensions and agent
+settings. See
 [Differences to be aware of](migrating-from-puppet-server/differences.md#differences-to-be-aware-of).
 
 ## Rollback

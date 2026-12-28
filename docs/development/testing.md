@@ -506,7 +506,10 @@ follow a change upstream. The fixtures
 cite the upstream source lines behind each response, checked against one
 release, `citedTag` in the recorder, which refuses an image built from any
 other. Moving to a new release therefore means rechecking each line range in
-`cases()` against its tag, then moving `citedTag`, then re-recording.
+`cases()` against its tag, then moving `citedTag`, then re-recording, then
+updating the release named under
+[Differences from OpenVox Server](../api.md#differences-from-openvox-server),
+which the recorder's suite checks against `citedTag`.
 
 The recording's CA and certificates expire, and vx-cadno refuses to issue
 from a CA past its expiry. So each spec pins the CA's issuance clock
