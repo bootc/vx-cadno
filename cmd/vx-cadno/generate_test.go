@@ -164,6 +164,23 @@ var _ = Describe("vx-cadno generate", func() {
 
 	keyPath := func(name string) string { return filepath.Join(outDir, name+".key") }
 
+	Describe("the certname length limit", func() {
+		BeforeEach(func() { bootstrapCAInDir(caDir, "puppet.example.com") })
+
+		// With no --key-out the key is kept in the store, as <name>_key.pem.
+		It("generates for 247 bytes", func() {
+			name := strings.Repeat("a", 247)
+			_, _, err := runGenerate("--cadir", caDir, "--certname", name, "--ttl", "1h")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(filepath.Join(caDir, "private", name+"_key.pem")).To(BeARegularFile())
+		})
+
+		It("refuses 248 bytes", func() {
+			_, _, err := runGenerate("--cadir", caDir, "--certname", strings.Repeat("a", 248), "--ttl", "1h")
+			Expect(err).To(MatchError(ca.ErrSubjectTooLong))
+		})
+	})
+
 	Describe("refusing to act on storage that holds no usable CA", func() {
 		It("will not bootstrap a CA when none exists", func() {
 			before := hashTree(caDir)

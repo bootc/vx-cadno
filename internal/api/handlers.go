@@ -389,6 +389,10 @@ func (s *Server) handlePutStatus(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, ca.SubjectFormatMessage+
 					"; a certificate will not be issued for this name, so clean the request",
 					http.StatusConflict)
+			} else if errors.Is(err, ca.ErrSubjectTooLong) {
+				http.Error(w, ca.SubjectTooLongMessage+
+					"; a certificate will not be issued for this name, so clean the request",
+					http.StatusConflict)
 			} else if errors.Is(err, ca.ErrDisallowedSubjectAltNames) {
 				// 409 rather than the 400 the CSR-submission path uses, because
 				// here the operator's request is well-formed — it is the stored
@@ -961,6 +965,18 @@ func (s *Server) handlePutRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid subject", http.StatusBadRequest)
 		return
 	}
+	// SECURITY: refused here, ahead of every record that names the subject.
+	// This route needs no client certificate and a URL may run to a mebibyte,
+	// so neither the answer nor the record repeats the name. 400 keeps an
+	// agent waiting, as below. SaveRequest checks again for other callers. A
+	// long name ending in '.' or '-' is therefore answered for its length here,
+	// where ValidateNewSubject would report its format.
+	if len(subject) > ca.MaxSubjectLength {
+		slog.Warn("SaveRequest refused: subject name is too long",
+			"subject_length", len(subject), "limit", ca.MaxSubjectLength, "client", clientOf(r))
+		http.Error(w, ca.SubjectTooLongMessage, http.StatusBadRequest)
+		return
+	}
 	slog.Debug("PUT certificate_request", "subject", subject, "client", clientOf(r))
 
 	// SECURITY: Limit CSR body to 1 MiB to prevent memory exhaustion.
@@ -1150,6 +1166,10 @@ func (s *Server) handlePostGenerate(w http.ResponseWriter, r *http.Request) {
 			// caller's own subject and the character it ends in.
 			slog.Warn("Generate refused: subject hostname format is invalid", "subject", subject, "client", clientOf(r))
 			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else if errors.Is(err, ca.ErrSubjectTooLong) {
+			slog.Warn("Generate refused: subject name is too long",
+				"subject_length", len(subject), "limit", ca.MaxSubjectLength, "client", clientOf(r))
+			http.Error(w, ca.SubjectTooLongMessage, http.StatusBadRequest)
 		} else if errors.Is(err, ca.ErrInvalidDNSAltName) {
 			// Client-actionable validation failure: a malformed ?dns= value is
 			// a bad request, not a CA fault. The wrapped detail names only the

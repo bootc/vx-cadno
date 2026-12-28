@@ -285,6 +285,9 @@ vx-cadno-ctl generate --certname agent.example.com --dns a.example.com --dns b.e
 # Nothing is written if the server refuses; if the key cannot be written after
 # the server has renewed, run renew again.
 #
+# A certname longer than 247 bytes leaves no room for the _key.pem suffix in a
+# filename, so renew stops before it sends anything. Use --keep-key or --csr.
+#
 # A key already at that path is overwritten in place once the server has
 # renewed, and renew says so. If it is the key a service is still using with
 # the old certificate, install the new certificate beside it straight away:
@@ -833,7 +836,8 @@ certificate named `ca` are refused too, so that the name means one thing on
 every path that generates a key. Submitting a CSR for `ca` is still accepted.
 
 **It refuses a certname ending in `.` or `-`**, as every path that issues a
-certificate for a new name does, and as OpenVox Server 8.19.0 and later do.
+certificate for a new name does, and as OpenVox Server 8.19.0 and later do. It
+likewise refuses one [longer than 247 bytes](api.md#certname-length).
 
 #### Where the private key goes
 

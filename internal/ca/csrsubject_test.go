@@ -27,7 +27,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
-	"log/slog"
 	"math/big"
 	"os"
 	"strings"
@@ -205,10 +204,7 @@ var _ = Describe("The subject of a certificate signed from a CSR", func() {
 		var logged *bytes.Buffer
 
 		BeforeEach(func() {
-			logged = &bytes.Buffer{}
-			orig := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
-			DeferCleanup(slog.SetDefault, orig)
+			logged = captureWarnings()
 		})
 
 		It("warns with each dropped attribute's OID and never its value", func() {

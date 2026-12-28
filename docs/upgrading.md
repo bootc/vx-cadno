@@ -217,6 +217,21 @@ puppet ssl bootstrap
 Until it expires, the old certificate is still accepted by any service that does
 not check the CRL.
 
+### Certnames longer than 247 bytes are no longer issued for
+
+A new certificate or request for a longer certname is now refused: see [certname
+length](api.md#certname-length). No hostname is that long unless it is close to
+the 253-byte DNS maximum.
+
+Certificates already issued under a longer name keep working, and can be looked
+up, revoked, cleaned and renewed. Three things need action:
+
+- a pending request under a longer name can no longer be signed, so clean it;
+- a `managed_certs` entry or `serving_cert` with a longer `certname` is now
+  refused at startup, so shorten it before you upgrade;
+- `vx-cadno-ctl renew` cannot write a `<certname>_key.pem` for a longer name,
+  and stops before it sends anything; renew with `--keep-key` or `--csr`.
+
 ### PostgreSQL and MySQL: stop every replica before you upgrade
 
 The keys and names the SQL backends lock with now derive from the new name.
@@ -523,6 +538,11 @@ A revocation by name and a clean now log `Certificate revoked` at `INFO` for eac
 serial they add to the CRL
 ([#908](https://github.com/voxpupuli/vx-cadno/issues/908)). It replaces `Revoked
 superseded certificate alongside its subject`.
+
+A CSR asking for authorisation extensions is now logged once per submission, as
+`CSR contains authorization extensions that will be stripped`, rather than once
+per extension. The `oid` attribute is replaced by `oids`, up to 16 of them, and
+`stripped`, their number.
 
 A storage failure is no longer reported as something else
 ([#830](https://github.com/voxpupuli/vx-cadno/issues/830)). Update any
