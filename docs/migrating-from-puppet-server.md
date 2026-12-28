@@ -605,6 +605,11 @@ CRL lifetime, serial numbers, alternative names, duplicates, extensions and agen
 settings. See
 [Differences to be aware of](migrating-from-puppet-server/differences.md#differences-to-be-aware-of).
 
+## Log records
+
+What vx-cadno logs in place of OpenVox Server's lines, for rules that match them. See
+[Log records](migrating-from-puppet-server/differences.md#log-records).
+
 ## Rollback
 
 If vx-cadno is using OpenVox Server's directory in place (step 4), rolling

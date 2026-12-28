@@ -250,7 +250,7 @@ tests:
               job: vx-cadno
             exp_annotations:
               summary: "Many certificates are being revoked."
-              description: "vx-cadno (vx-cadno) revoked the certificates of 30 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out. See docs/ca-key-security.md."
+              description: "vx-cadno (vx-cadno) revoked the certificates of 30 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out: a request to revoke or clean that revoked a certificate also writes an event=certificate.revoked record naming its client, unless it was cut off before it finished or its CRL write took effect but was reported as failed. See docs/ca-key-security.md."
       - eval_time: 20m
         alertname: VxCadnoDestructiveOperationsHigh
         exp_alerts: []
@@ -292,7 +292,7 @@ tests:
               namespace: pki
             exp_annotations:
               summary: "Many certificates are being revoked."
-              description: "vx-cadno (vx-cadno) revoked the certificates of 30 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out. See docs/ca-key-security.md."
+              description: "vx-cadno (vx-cadno) revoked the certificates of 30 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out: a request to revoke or clean that revoked a certificate also writes an event=certificate.revoked record naming its client, unless it was cut off before it finished or its CRL write took effect but was reported as failed. See docs/ca-key-security.md."
 
   # The threshold is "more than 25", which docs/metrics.md and the mixin's
   # README publish: exactly 25 stays silent and 26 fires.
@@ -313,7 +313,7 @@ tests:
               namespace: over
             exp_annotations:
               summary: "Many certificates are being revoked."
-              description: "vx-cadno (vx-cadno) revoked the certificates of 26 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out. See docs/ca-key-security.md."
+              description: "vx-cadno (vx-cadno) revoked the certificates of 26 nodes in the last 5m (vx_cadno_destructive_operations_total). That can be a compromised administrator credential, an operational mistake or a routine clean-up of old nodes, so check first whether one was planned. A \"High rate of destructive operations detected\" warning in the vx-cadno log names a client that revoked the certificates of more than 5 nodes through one replica in a minute, whether in one bulk clean or in separate requests. A missing warning does not rule a client out: a request to revoke or clean that revoked a certificate also writes an event=certificate.revoked record naming its client, unless it was cut off before it finished or its CRL write took effect but was reported as failed. See docs/ca-key-security.md."
 
   # One failed step is enough, since nothing says the caller tried again. The
   # step is kept, because the remedy depends on it, and a step that has not

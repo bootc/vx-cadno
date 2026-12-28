@@ -242,6 +242,7 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 	defer cancel()
 
 	var result *GenerateResult
+	var signed issuance
 	lockErr := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		// Read phase. Its own closure because c.mu must not be held across the
 		// nested CRL lock below: c.mu is a non-reentrant RWMutex, and every
@@ -369,7 +370,7 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 
 		certPEM, err := c.issueLeafLocked(ctx, subject,
 			pkix.Name{CommonName: subject}, key.Public(),
-			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL)
+			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL, &signed)
 		if err == nil || errors.Is(err, errRecordedNotStored) {
 			for _, g := range opts.AuthGrants {
 				// SECURITY: an authorisation grant is the most privileged thing this
@@ -413,6 +414,7 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 		}
 		return nil
 	})
+	signed.log(subject)
 	if lockErr != nil {
 		return nil, lockErr
 	}

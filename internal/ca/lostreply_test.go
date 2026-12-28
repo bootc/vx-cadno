@@ -352,7 +352,7 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 
 		It("leaves a serial that can be revoked, and then not imported", func() {
 			loseEntry()
-			Expect(myCA.Revoke(ctx, name)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, name)).To(Equal(1))
 			Expect(onCRL()).To(ConsistOf("F00D"))
 			Expect(importCert()).Error().To(MatchError(ca.ErrSerialExists))
 			Expect(store.HasCert(ctx, name)).To(BeFalse())
@@ -379,7 +379,7 @@ var _ = Describe("An inventory change whose reply is lost (#906)", func() {
 			Expect(store.SaveCert(ctx, name, certPEM)).To(Succeed())
 			Expect(store.AppendInventory(ctx, storage.FormatInventoryLine(
 				hex(cert), cert.NotBefore, cert.NotAfter, name))).To(Succeed())
-			Expect(myCA.Revoke(ctx, name)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, name)).To(Equal(1))
 		}
 		BeforeEach(func() {
 			expire(0xA1, "old1.example.com")

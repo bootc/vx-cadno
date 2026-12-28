@@ -556,10 +556,19 @@ level=WARN msg="High rate of destructive operations detected" role=frontend clie
 ```
 
 It counts nodes as the metric's `revoke` does, so one bulk clean (`PUT /clean`)
-that revokes six nodes logs it, once. Below that, vx-cadno names the client of a
-successful revocation or clean only at debug level, which has to be on
-beforehand ([`verbosity: 1`](configuration.md#flags)). The exception is a forced
-revocation by serial, which is always logged with its client.
+that revokes six nodes logs it, once.
+
+Below that, a request to revoke or clean that revokes at least one
+certificate still writes a [`certificate.revoked` audit
+event](configuration.md#audit-events) when it finishes, naming the client, its address, what it
+asked for and how many certificates it revoked. Search for it by `event`. What
+the client asked for is in `request`, which is `clean` for a clean that revoked, where the
+metric and the warning above say `operation=revoke`. A renewal that revokes the
+certificate it replaces writes none. Nor does a request cut off before it
+finished, or one whose CRL write took effect but was reported as failed:
+[revocations without an audit
+event](configuration.md#revocations-without-an-audit-event) says what to search
+for instead.
 
 The count restarts a minute after a client's first revocation, so a burst that
 spans a restart can pass 5 without a warning. A missing warning does not prove
@@ -615,9 +624,9 @@ operators to potentially anomalous administrative activity. Operators should:
 - Alert on the audit record `event=signer.request_refused`, which only the
   signer process writes. The frontend only ever asks for the signatures
   vx-cadno makes, so a refusal means the frontend is broken or has been
-  compromised; see [Process isolation](#process-isolation). Neither audit event
-  has a metric: the offline `generate` has no `/metrics`, and the frontend is
-  the party a refusal is about
+  compromised; see [Process isolation](#process-isolation). Neither this event
+  nor `certificate.auth_grant_issued` has a metric: the offline `generate` has no
+  `/metrics`, and the frontend is the party a refusal is about
 - Investigate any alerts promptly. A burst of revocations may indicate a
   compromised admin certificate, an operational error or a routine clean-up of
   old nodes

@@ -1018,6 +1018,7 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 	defer cancel()
 
 	subject := m.Spec.Subject
+	var signed issuance
 	err = c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		certPEM, keyPEM, err := m.Load(ctx)
 		if err != nil {
@@ -1072,10 +1073,11 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 
 		slog.Info("Issuing managed certificate", "subject", subject, "reason", reason.String())
 
-		did, err := c.issueManagedUnderSubjectLock(ctx, m, reason, issuer, current, keyPEM, revocation)
+		did, err := c.issueManagedUnderSubjectLock(ctx, m, reason, issuer, current, keyPEM, revocation, &signed)
 		issued = did
 		return err
 	})
+	signed.log(subject)
 	if err != nil {
 		return false, err
 	}
@@ -1257,7 +1259,7 @@ type revocationState struct {
 // cadir either. That is why RetainPrivateKeyInStorage has no equivalent on this
 // path -- there is nothing to opt out of.
 func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, reason issueReason,
-	issuer, current *x509.Certificate, storedKeyPEM []byte, revocation revocationState) (bool, error) {
+	issuer, current *x509.Certificate, storedKeyPEM []byte, revocation revocationState, signed *issuance) (bool, error) {
 	subject := m.Spec.Subject
 
 	// The predecessor's bytes, kept so the CA's record can be put back if the
@@ -1290,7 +1292,7 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 				EmailAddresses: m.Spec.EmailAddresses,
 				URIs:           m.Spec.URIs,
 			}, nil,
-			m.Spec.ExtKeyUsage, m.Spec.TTL)
+			m.Spec.ExtKeyUsage, m.Spec.TTL, signed)
 	}()
 	if err != nil {
 		if errors.Is(err, errRecordedNotStored) {

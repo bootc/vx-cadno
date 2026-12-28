@@ -308,6 +308,9 @@ func sanitiseForLog(s string) string {
 // not in two.
 func SanitiseForLog(s string) string { return sanitiseForLog(s) }
 
+// maxLoggedValues is how many elements of a list one log record names.
+const maxLoggedValues = 32
+
 // sanitiseAllForLog applies sanitiseForLog to every element, for the bulk
 // endpoints whose request bodies carry a list of names.
 //
@@ -316,7 +319,6 @@ func SanitiseForLog(s string) string { return sanitiseForLog(s) }
 // amplification an unauthenticated-shaped request should not buy. The count is
 // logged beside it, so a truncated list never reads as the whole request.
 func sanitiseAllForLog(values []string) []string {
-	const maxLoggedValues = 32
 	out := make([]string, 0, min(len(values), maxLoggedValues))
 	for i, v := range values {
 		if i == maxLoggedValues {

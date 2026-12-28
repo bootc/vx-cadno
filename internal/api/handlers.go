@@ -32,9 +32,11 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/voxpupuli/vx-cadno/internal/audit"
 	"github.com/voxpupuli/vx-cadno/internal/ca"
 	"github.com/voxpupuli/vx-cadno/internal/storage"
 )
@@ -431,14 +433,18 @@ func (s *Server) handlePutStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		slog.Info("Client signed certificate", "subject", subject,
+			"client", clientOf(r), "client_ip", clientIP(r))
 		w.WriteHeader(http.StatusNoContent)
 
 	case "revoked":
 		revoked, err := s.CA.Revoke(r.Context(), subject)
 		// Before the error, which a revocation can come with; see CA.Revoke.
-		s.recordDestructive(clientOf(r), nodeCount(revoked), 0)
+		s.recordDestructive(clientOf(r), nodeCount(revoked > 0), 0)
+		auditRevocation(r, "revoke", revoked)
 		if err != nil {
-			slog.Warn("Revoke failed", "subject", subject, "error", err)
+			slog.Warn("Revoke failed", "subject", subject, "error", err,
+				"client", clientOf(r), "client_ip", clientIP(r))
 			// This is the boundary an operator reaches first and most often, so
 			// it needs the diagnosis more than reissue-crl does. In this state
 			// the CA cannot record revocations at all, and a bare "conflict"
@@ -690,7 +696,8 @@ func (s *Server) handlePutStatusBySerial(w http.ResponseWriter, r *http.Request)
 
 	revoked, err := s.CA.RevokeSerial(r.Context(), normalised, body.Force)
 	if err != nil {
-		slog.Warn("RevokeSerial failed", "serial", normalised, "force", body.Force, "error", err)
+		slog.Warn("RevokeSerial failed", "serial", normalised, "force", body.Force, "error", err,
+			"client", clientOf(r), "client_ip", clientIP(r))
 		switch {
 		case errors.Is(err, ca.ErrSerialUnknown):
 			http.Error(w, err.Error(), http.StatusNotFound)
@@ -730,17 +737,13 @@ func (s *Server) handlePutStatusBySerial(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Per-request client identity is a Debug-level detail everywhere else, rising
-	// above it only when a threshold or a rejection fires (the destructive-op
-	// warning just below, the middleware's denials). That convention is left
-	// alone — except here, this being the one unconditional success-path
-	// attribution, because force has just disarmed the guard that stops a working
-	// credential being taken out of circulation. The
-	// CA layer logs the revocation but cannot see who asked for it, so without
-	// this the one act on this route worth reconstructing afterwards has no
-	// attribution at the default level.
+	// Kept beside the audit event below, which says neither which serial nor
+	// that force was used. Logged whether or not the serial was already
+	// revoked, because force disarms the guard that stops a working credential
+	// being taken out of circulation.
 	if body.Force {
-		slog.Info("Forced revocation by serial", "serial", normalised, "client", clientOf(r))
+		slog.Info("Forced revocation by serial", "serial", normalised,
+			"client", clientOf(r), "client_ip", clientIP(r))
 	}
 
 	// Keyed on the principal, like every other destructive-op site: two issuers
@@ -748,6 +751,7 @@ func (s *Server) handlePutStatusBySerial(w http.ResponseWriter, r *http.Request)
 	// and one audit identity. This route was missed when the rest of the handler
 	// set moved to principals.
 	s.recordDestructive(clientOf(r), nodeCount(revoked), 0)
+	auditRevocation(r, "revoke", nodeCount(revoked))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -850,6 +854,11 @@ func (s *Server) handlePutCert(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// False for a certificate that was already stored, which changes nothing.
+	if result.Imported {
+		slog.Info("Client imported certificate", "subject", subject, "serial", result.Serial,
+			"client", clientOf(r), "client_ip", clientIP(r))
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(ImportResponse{
@@ -919,6 +928,8 @@ func (s *Server) handleReissueCRL(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to reissue CRL", http.StatusInternalServerError)
 		return
 	}
+	// Before the read-back below: the CRL has been re-signed either way.
+	slog.Info("Client reissued CRL", "client", clientOf(r), "client_ip", clientIP(r))
 
 	crlPEM, err := s.CA.Storage.GetCRL(r.Context())
 	if err != nil {
@@ -985,7 +996,10 @@ func (s *Server) handlePutRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ca.SubjectTooLongMessage, http.StatusBadRequest)
 		return
 	}
-	slog.Debug("PUT certificate_request", "subject", subject, "client", clientOf(r))
+	// Ahead of SaveRequest, so a refused submission is attributable too, and
+	// behind the rate limiter, so a flood cannot fill the log.
+	slog.Info("PUT certificate_request", "subject", subject,
+		"client", clientOf(r), "client_ip", clientIP(r))
 
 	// SECURITY: Limit CSR body to 1 MiB to prevent memory exhaustion.
 	// NIST 800-53: SC-5 (Denial-of-Service Protection)
@@ -1111,6 +1125,8 @@ func (s *Server) handleDeleteRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, unservicedBody, http.StatusServiceUnavailable)
 		return
 	}
+	slog.Info("Client deleted certificate request", "subject", subject,
+		"client", clientOf(r), "client_ip", clientIP(r))
 	// The same thing a clean of a pending request does, so it counts the same.
 	s.recordDestructive(clientOf(r), 0, 1)
 	w.WriteHeader(http.StatusNoContent)
@@ -1185,11 +1201,16 @@ func (s *Server) handlePostGenerate(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("Generate refused: invalid DNS alt name", "subject", subject, "error", err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		} else {
-			slog.Error("Generate failed", "subject", subject, "error", err)
+			// With the client: the certificate may have been signed before the
+			// failure, and nothing else here says who asked for it.
+			slog.Error("Generate failed", "subject", subject, "error", err,
+				"client", clientOf(r), "client_ip", clientIP(r))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 		return
 	}
+	slog.Info("Client generated certificate", "subject", subject,
+		"client", clientOf(r), "client_ip", clientIP(r))
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(generateResponse{
@@ -1578,8 +1599,15 @@ func (s *Server) handleDeleteStatus(w http.ResponseWriter, r *http.Request) {
 	slog.Debug("DELETE certificate_status", "subject", subject, "client", clientOf(r))
 
 	outcome, err := s.CA.Clean(r.Context(), subject)
-	// Before the error: a clean that failed may have revoked the certificate.
-	s.recordDestructive(clientOf(r), nodeCount(outcome.Revoked), nodeCount(outcome.Deleted))
+	// Before the error: a clean that failed may have revoked or deleted something.
+	s.recordDestructive(clientOf(r), nodeCount(outcome.Revoked > 0), nodeCount(outcome.Deleted))
+	auditRevocation(r, "clean", outcome.Revoked)
+	// A clean that revoked has the audit event above. This is one that only
+	// deleted: a pending request, or a certificate already revoked.
+	if outcome.Revoked == 0 && outcome.Deleted {
+		slog.Info("Client cleaned certificate", "subject", subject,
+			"client", clientOf(r), "client_ip", clientIP(r))
+	}
 	if err != nil {
 		slog.Warn("Clean failed", "subject", subject, "client", clientOf(r), "error", err)
 		if errors.Is(err, ca.ErrNotFound) {
@@ -1962,10 +1990,42 @@ func (s *Server) handlePostSign(w http.ResponseWriter, r *http.Request) {
 	slog.Debug("Signing certificates", "count", len(certnames),
 		"subjects", sanitiseAllForLog(certnames), "client", client)
 	result := s.signInBatches(r.Context(), certnames)
+	logBulkSign(r, result)
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		slog.Warn("encode response failed", "error", err)
 	}
+}
+
+// auditRevocation writes the audit event of a request that took count
+// certificates out of service, and nothing when it took none. The
+// destructive-operation metric counts nodes instead, so it rises by less when a
+// node held several. No certnames: "Certificate revoked", or "Certificate
+// revoked by serial", names each one. request is "revoke" or "clean", what the
+// client asked for. It is not called operation, which in the metric and the
+// high-rate warning is what happened to a node: a clean that revoked is
+// operation=revoke there.
+// NIST 800-53: AU-2 (Event Logging), AU-3 (Content of Audit Records)
+func auditRevocation(r *http.Request, request string, count int) {
+	if count == 0 {
+		return
+	}
+	slog.Info("Client revoked certificates", audit.Event(audit.CertificateRevoked),
+		"request", request, "count", count,
+		"client", clientOf(r), "client_ip", clientIP(r))
+}
+
+// logBulkSign records which client signed, and how many, in a bulk request. A
+// request that signed nothing changed nothing, so it is not recorded.
+func logBulkSign(r *http.Request, result ca.SignResult) {
+	if len(result.Signed) == 0 {
+		return
+	}
+	// Counts only: "Certificate signed" names each one.
+	slog.Info("Client signed certificates",
+		"signed_count", len(result.Signed),
+		"failed", len(result.SigningErrors), "no_csr", len(result.NoCSR),
+		"client", clientOf(r), "client_ip", clientIP(r))
 }
 
 // --- Certificate renewal ---
@@ -2208,7 +2268,8 @@ func (s *Server) handlePostRenew(w http.ResponseWriter, r *http.Request) {
 	// Not counted with the destructive operations (revoke, clean): a renewal
 	// leaves the subject a working certificate, and a same-key one with
 	// revoke_on_auto_renew off retires nothing at all.
-	slog.Info("Certificate renewed by operator", "subject", subject, "client", client, "rekey", csrPEM != nil)
+	slog.Info("Certificate renewed by operator", "subject", subject, "client", client,
+		"client_ip", clientIP(r), "rekey", csrPEM != nil)
 	w.Header().Set("Content-Type", "text/plain")
 	w.Write(certPEM)
 }
@@ -2226,7 +2287,7 @@ func (s *Server) handlePostSignAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := s.signInBatches(r.Context(), pending)
-	slog.Debug("Signed all pending CSRs", "signed", len(result.Signed), "errors", len(result.SigningErrors), "client", client)
+	logBulkSign(r, result)
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		slog.Warn("encode response failed", "error", err)
@@ -2256,8 +2317,25 @@ func (s *Server) handlePutClean(w http.ResponseWriter, r *http.Request) {
 
 	slog.Debug("Cleaning certificates", "count", len(body.Certnames),
 		"subjects", sanitiseAllForLog(body.Certnames), "client", client)
+	// Before the first revocation: the audit event below is written only once
+	// every node is done, so without this a clean cut off part-way by a restart,
+	// or one that failed for every node, would not say who sent it.
+	slog.Info("Bulk clean requested", "requested_count", len(body.Certnames),
+		"client", client, "client_ip", clientIP(r))
 	result := s.CA.CleanMultiple(r.Context(), body.Certnames)
-	s.recordDestructive(client, result.Revoked, result.Deleted)
+	s.recordDestructive(client, len(result.Revoked), len(result.Deleted))
+	auditRevocation(r, "clean", result.RevokedCertificates)
+	// The audit event counts what was revoked. Only what was deleted without a
+	// revocation is left to record, and nothing else names those at the default
+	// level, so a long list takes several records rather than being cut short.
+	deletedOnly := slices.DeleteFunc(slices.Clone(result.Deleted), func(subject string) bool {
+		return slices.Contains(result.Revoked, subject)
+	})
+	for names := range slices.Chunk(deletedOnly, maxLoggedValues) {
+		slog.Info("Client cleaned certificates",
+			"deleted", sanitiseAllForLog(names), "deleted_count", len(names),
+			"client", client, "client_ip", clientIP(r))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		slog.Warn("encode response failed", "error", err)

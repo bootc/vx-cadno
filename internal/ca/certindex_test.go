@@ -370,7 +370,7 @@ var _ = Describe("CA certificate index", func() {
 			Expect(recs).To(HaveLen(1))
 			Expect(store.ClearCertRevoked(ctx, recs[0].Serial)).To(Succeed())
 
-			Expect(myCA.Revoke(ctx, "node1")).To(BeFalse(),
+			Expect(myCA.Revoke(ctx, "node1")).To(BeZero(),
 				"revoking an already-revoked certificate is not an error, and revokes nothing")
 
 			recs, _, err = store.CertStatuses(ctx, "")

@@ -698,6 +698,22 @@ now writes the inventory entry first, as OpenVox Server does.
   warning, and `list` reads the certificate itself until the next start. On etcd
   and Redis the write takes two short reads as well.
 
+### Issuance and operator actions are logged at the default level
+
+At the default verbosity each enrolment now writes at least two `INFO` lines,
+`PUT certificate_request` and `Certificate signed`, and each change an operator
+makes through the API writes a record naming the client. Allow for the extra log
+volume, and check any rule that matches log lines. An agent waiting for its
+certificate resubmits on every run, and each submission is logged. See [records
+of issuance and changes](configuration.md#records-of-issuance-and-changes).
+
+An offline `vx-cadno generate` now prints `Certificate signed` on stderr too, or
+writes it to `logfile` when that file exists.
+
+A request to revoke or clean that takes a certificate out of service writes a new
+[audit event](configuration.md#audit-events), `event=certificate.revoked`, with
+[two exceptions](configuration.md#revocations-without-an-audit-event).
+
 ### Outbound requests
 
 When vx-cadno fetches upstream CRLs from

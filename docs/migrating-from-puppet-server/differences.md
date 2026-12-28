@@ -498,3 +498,30 @@ ca_port   = 8140
 
 Use 8141 for `ca_port` with a packaged install (see [step
 6](../migrating-from-puppet-server.md#step-6-disable-the-built-in-ca)).
+
+## Log records
+
+At the default verbosity vx-cadno logs each CSR it receives with the sender's
+address, every certificate it issues, and which client signed, revoked,
+cleaned, generated or imported. The messages and attributes are not OpenVox
+Server's, so rewrite any rule that matches its log lines. The differences to
+plan for:
+
+- `client_ip` is the TCP peer. Behind a proxy or load balancer it is the proxy,
+  and no forwarding header is read.
+- A request to revoke or clean that revokes at least one certificate is recorded
+  as one [audit event](../configuration.md#audit-events), with the number of
+  certificates revoked and no certnames. Separate revocation records name the
+  certificates, but nothing links
+  them to the event, so if revocations overlapped on a replica the log does not
+  show for certain which client revoked which. A forced revocation by serial is
+  the exception: its own record names the serial and the client. A renewal that
+  revokes the certificate it replaces writes no audit event, and [two other
+  cases](../configuration.md#revocations-without-an-audit-event) can leave one
+  out.
+- A CSR turned away by the rate limiter, or for a certname with characters
+  vx-cadno does not accept, does not get the CSR record. One refused only because
+  its certname ends in `.` or `-` does.
+
+The full list is in [records of issuance and
+changes](../configuration.md#records-of-issuance-and-changes).

@@ -144,7 +144,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 		forget(newer)
 		putStored(newer)
 
-		Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+		Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: 2, Deleted: true}))
 		Expect(revoked(newer)).To(BeTrue(), "the one that was in storage")
 		Expect(revoked(older)).To(BeTrue(), "the newest one on record")
 	})
@@ -164,7 +164,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 			forget(newer)
 			putStored(newer)
 
-			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: 1, Deleted: true}))
 			Expect(revoked(older)).To(BeTrue())
 		})
 
@@ -176,7 +176,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 
 				outcome, err := myCA.Clean(ctx, subject)
 				Expect(err).To(MatchError(ContainSubstring(because)))
-				Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}))
+				Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 1}))
 
 				*backend = cleanFailBackend{Backend: backend.Backend}
 				Expect(revoked(older)).To(BeTrue())
@@ -235,7 +235,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 	// Dropping any of these errors would delete a certificate that is still a
 	// valid credential, which is what #843 reports.
 	DescribeTable("keeps the certificate when storage fails, and finishes when repeated",
-		func(arm func(), because string, already bool, entriesLeft int) {
+		func(arm func(), because string, already, entriesLeft int) {
 			cert := generate(myCA, subject)
 			forget(cert)
 			arm()
@@ -249,7 +249,7 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 
 			*backend = cleanFailBackend{Backend: backend.Backend}
 			Expect(store.HasCert(ctx, subject)).To(BeTrue())
-			Expect(revoked(cert)).To(Equal(already))
+			Expect(revoked(cert)).To(Equal(already == 1))
 			Expect(store.InventoryEntries(ctx)).To(HaveLen(entriesLeft))
 
 			Expect(myCA.Clean(ctx, subject)).Error().To(Succeed())
@@ -258,11 +258,11 @@ var _ = Describe("Clean of a certificate the inventory has no entry for", func()
 			Expect(store.InventoryEntries(ctx)).To(HaveLen(1), "the entry is added once")
 		},
 		Entry("listing the subject's certificates", func() { backend.failGet = storage.KeyInventory },
-			"listing the certificates", true, 0),
+			"listing the certificates", 1, 0),
 		Entry("adding the entry", func() { backend.failAppend = storage.KeyInventory },
-			"to the inventory: simulated", false, 0),
+			"to the inventory: simulated", 0, 0),
 		Entry("writing the CRL", func() { backend.failPut = storage.KeyCRL },
-			"revoking serial", false, 1),
+			"revoking serial", 0, 1),
 	)
 
 	It("is not found by a revocation by subject, which logs the missing file", func() {

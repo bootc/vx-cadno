@@ -544,16 +544,18 @@ func (c *CA) Sign(ctx context.Context, subject string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	var out []byte
+	var signed issuance
 	err := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		pem, err := c.signWithDuration(ctx, subject, 0, nil)
+		pem, err := c.signWithDuration(ctx, subject, 0, nil, &signed)
 		if err != nil {
 			return err
 		}
 		out = pem
 		return nil
 	})
+	signed.log(subject)
 	return out, err
 }
 
@@ -567,16 +569,18 @@ func (c *CA) SignWithTTL(ctx context.Context, subject string, ttl time.Duration)
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	var out []byte
+	var signed issuance
 	err := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		pem, err := c.signWithDuration(ctx, subject, ttl, nil)
+		pem, err := c.signWithDuration(ctx, subject, ttl, nil, &signed)
 		if err != nil {
 			return err
 		}
 		out = pem
 		return nil
 	})
+	signed.log(subject)
 	return out, err
 }
 
@@ -736,7 +740,7 @@ func (c *CA) checkSubjectAltNames(subject string, csr *x509.CertificateRequest) 
 // an autosign policy judged, and the pending CSR must still be exactly it;
 // nil signs whatever is pending, as an operator's sign does.
 // c.mu must be held by the caller.
-func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Duration, approved []byte) ([]byte, error) {
+func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Duration, approved []byte, signed *issuance) ([]byte, error) {
 	// Fail fast on an uninitialised CA (caller skipped Init(), or it failed)
 	// before we bother reading a CSR from storage, so Sign() returns a clear
 	// ErrNotInitialized rather than a misleading "CSR not found". The actual
@@ -864,7 +868,7 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 	// relying party that trusts the CA certificate may read O or OU as a group.
 	// Never pass csr.Subject here.
 	// NIST 800-53: AC-6 (Least Privilege), SI-10 (Information Input Validation)
-	certPEM, err := c.issueLeafLocked(ctx, subject, pkix.Name{CommonName: subject}, csr.PublicKey, sans, extraExtensions, nil, ttl)
+	certPEM, err := c.issueLeafLocked(ctx, subject, pkix.Name{CommonName: subject}, csr.PublicKey, sans, extraExtensions, nil, ttl, signed)
 	if err != nil {
 		return nil, err
 	}
@@ -942,6 +946,10 @@ func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // replacement overwrites it. What a failed store does leave is an entry for a
 // certificate that nobody received.
 //
+// signed is filled in once the certificate is stored and listed. The caller
+// logs it after releasing the subject lock and c.mu, whether or not a later
+// step failed; see issuance.log.
+//
 // eku=nil means the serverAuth+clientAuth pair, and two of the four callers
 // arrive at something else, so this is no longer what every certificate gets:
 // issueManagedUnderSubjectLock passes the entry's configured usages, and
@@ -965,7 +973,7 @@ func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // GenerateWithOptions (inputs come from a key this CA just generated, with no
 // client involved at all), and issueManagedUnderSubjectLock (inputs come from server
 // configuration, with no client involved at all).
-func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pkix.Name, pubKey any, sans subjectAltNames, extraExtensions []pkix.Extension, eku []x509.ExtKeyUsage, ttl time.Duration) ([]byte, error) {
+func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pkix.Name, pubKey any, sans subjectAltNames, extraExtensions []pkix.Extension, eku []x509.ExtKeyUsage, ttl time.Duration, signed *issuance) ([]byte, error) {
 	// Defensive: a nil CACert here means the caller skipped Init() (or it
 	// failed). Without this guard the c.CACert.NotAfter dereference below
 	// would panic the entire frontend.
@@ -1142,13 +1150,32 @@ func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pk
 			"subject", subject, "error", err)
 	}
 
-	slog.Debug("Certificate signed",
-		"subject", subject,
-		"serial", serialStr,
-		"not_before", template.NotBefore.Format(time.RFC3339),
-		"not_after", template.NotAfter.Format(time.RFC3339),
-	)
+	*signed = issuance{serial: serialStr, notBefore: template.NotBefore, notAfter: template.NotAfter}
 	return certPEM, nil
+}
+
+// issuance is what one issueLeafLocked signed, for its caller to log.
+type issuance struct {
+	serial              string
+	notBefore, notAfter time.Time
+}
+
+// log writes the record of an issuance, and nothing when nothing was signed.
+//
+// Callers MUST invoke this after releasing the subject lock and c.mu. The
+// record is written at the shipped verbosity on every issuance, and a log
+// destination that blocks would otherwise extend every other replica's wait
+// for the lock (#492). subjectRevocation.log does the same for revocations.
+func (i issuance) log(subject string) {
+	if i.serial == "" {
+		return
+	}
+	slog.Info("Certificate signed",
+		"subject", subject,
+		"serial", i.serial,
+		"not_before", i.notBefore.Format(time.RFC3339),
+		"not_after", i.notAfter.Format(time.RFC3339),
+	)
 }
 
 // renewalRefreshedExtensions are the extensions a renewal does not copy from the
@@ -1212,7 +1239,7 @@ var renewalRefreshedExtensions = []asn1.ObjectIdentifier{
 // NIST 800-53: AC-6 (Least Privilege), CM-7 (Least Functionality)
 //
 // c.mu must be held by the caller.
-func (c *CA) reissueLeafLocked(ctx context.Context, subject string, original *x509.Certificate, pubKey any) ([]byte, error) {
+func (c *CA) reissueLeafLocked(ctx context.Context, subject string, original *x509.Certificate, pubKey any, signed *issuance) ([]byte, error) {
 	carried := make([]pkix.Extension, 0, len(original.Extensions))
 	for _, ext := range original.Extensions {
 		if slices.ContainsFunc(renewalRefreshedExtensions, ext.Id.Equal) {
@@ -1220,7 +1247,7 @@ func (c *CA) reissueLeafLocked(ctx context.Context, subject string, original *x5
 		}
 		carried = append(carried, ext)
 	}
-	certPEM, err := c.issueLeafLocked(ctx, subject, original.Subject, pubKey, subjectAltNames{}, carried, nil, 0)
+	certPEM, err := c.issueLeafLocked(ctx, subject, original.Subject, pubKey, subjectAltNames{}, carried, nil, 0, signed)
 	if err != nil && !errors.Is(err, errRecordedNotStored) {
 		return nil, err
 	}
@@ -1257,9 +1284,9 @@ var ErrNotFound = fmt.Errorf("certificate or CSR not found")
 // tries to revoke, so success does not mean that it revoked anything, and one
 // that failed may have revoked the certificate first.
 type CleanOutcome struct {
-	// Revoked reports that at least one of the subject's certificates was added
-	// to the CRL. It is false when they were all there already.
-	Revoked bool
+	// Revoked is how many of the subject's certificates were added to the CRL.
+	// It is zero when they were all there already.
+	Revoked int
 	// Deleted reports that the certificate or a pending CSR was deleted.
 	Deleted bool
 }
@@ -1321,7 +1348,7 @@ func (c *CA) Clean(ctx context.Context, subject string) (CleanOutcome, error) {
 		//
 		// Not the public Revoke, which would take the subject lock again.
 		err = c.revokeSubject(ctx, subject, certPEM, true, &out)
-		outcome.Revoked = len(out.added) > 0
+		outcome.Revoked = len(out.added)
 		if !hasCert && errors.Is(err, ErrSubjectUnknown) {
 			// Nothing issued, so nothing to revoke. Not logged as a revocation
 			// that could not proceed, since that is what a request nobody has
@@ -1438,11 +1465,16 @@ type CleanResult struct {
 	NotFound    []string `json:"not-found"`
 	CleanErrors []string `json:"clean-errors"`
 
-	// Revoked and Deleted count the subjects whose CleanOutcome says so,
-	// CleanErrors included. A subject counts once in each however often the
-	// request named it. They are not part of the response body.
-	Revoked int `json:"-"`
-	Deleted int `json:"-"`
+	// Revoked and Deleted list the subjects whose CleanOutcome says so,
+	// CleanErrors included, in request order. A subject is listed once in each
+	// however often the request named it. They are not part of the response
+	// body.
+	Revoked []string `json:"-"`
+	Deleted []string `json:"-"`
+
+	// RevokedCertificates is how many certificates of the Revoked subjects were
+	// added to the CRL. It is not part of the response body either.
+	RevokedCertificates int `json:"-"`
 }
 
 // CleanMultiple revokes and removes the cert and CSR for each subject.
@@ -1453,14 +1485,14 @@ func (c *CA) CleanMultiple(ctx context.Context, subjects []string) CleanResult {
 		NotFound:    []string{},
 		CleanErrors: []string{},
 	}
-	revoked, deleted := map[string]bool{}, map[string]bool{}
 	for _, subject := range subjects {
 		outcome, err := c.Clean(ctx, subject)
-		if outcome.Revoked {
-			revoked[subject] = true
+		result.RevokedCertificates += outcome.Revoked
+		if outcome.Revoked > 0 && !slices.Contains(result.Revoked, subject) {
+			result.Revoked = append(result.Revoked, subject)
 		}
-		if outcome.Deleted {
-			deleted[subject] = true
+		if outcome.Deleted && !slices.Contains(result.Deleted, subject) {
+			result.Deleted = append(result.Deleted, subject)
 		}
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
@@ -1473,7 +1505,6 @@ func (c *CA) CleanMultiple(ctx context.Context, subjects []string) CleanResult {
 			result.Cleaned = append(result.Cleaned, subject)
 		}
 	}
-	result.Revoked, result.Deleted = len(revoked), len(deleted)
 	return result
 }
 
@@ -1610,6 +1641,7 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	var autosigned bool
+	var signed issuance
 	lockErr := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		// OpenVox Server's duplicate-certificate policy, ahead of the save
 		// and of autosigning as upstream runs it: refuse a subject that
@@ -1674,7 +1706,7 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		slog.Debug("Autosigning CSR", "subject", subject)
-		if _, err := c.signWithDuration(ctx, subject, 0, csrPEM); err != nil {
+		if _, err := c.signWithDuration(ctx, subject, 0, csrPEM, &signed); err != nil {
 			if errors.Is(err, errApprovedCSRChanged) {
 				// The HTTP layer reports this as an internal failure and
 				// cannot say why; this is where the operator finds out.
@@ -1687,6 +1719,7 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 		autosigned = true
 		return nil
 	})
+	signed.log(subject)
 	if lockErr != nil {
 		return false, lockErr
 	}
@@ -1870,6 +1903,7 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	var out []byte
+	var signed issuance
 	err = c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		// SECURITY: ask the revocation question again, now the lock is held.
 		// The gate above answered it before this Storage.WithLock, and
@@ -1927,7 +1961,7 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 			// carried onto a fresh certificate. Do not collapse the two checks
 			// into one on the grounds that they look redundant.
 			// NIST 800-53: IA-5(2) (PKI-Based Authentication), AC-3 (Access Enforcement)
-			certPEM, err := c.reissueLeafLocked(ctx, subject, presentedCert, csr.PublicKey)
+			certPEM, err := c.reissueLeafLocked(ctx, subject, presentedCert, csr.PublicKey, &signed)
 			if err != nil {
 				return nil, err
 			}
@@ -1968,6 +2002,7 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 		}
 		return nil
 	})
+	signed.log(subject)
 	return out, err
 }
 
@@ -2092,6 +2127,7 @@ func (c *CA) AutoRenew(ctx context.Context, presentedCert *x509.Certificate) ([]
 	oldSerial := serialHexStr(presentedCert.SerialNumber)
 
 	var out []byte
+	var signed issuance
 	err := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		// SECURITY: ask again under the lock, for the reason given on the
 		// re-key path above — the gate ran before this acquisition, and a
@@ -2116,7 +2152,7 @@ func (c *CA) AutoRenew(ctx context.Context, presentedCert *x509.Certificate) ([]
 			// type, the key usages and every Puppet OID, authorisation-arc ones
 			// included. See reissueLeafLocked, and this method's godoc for why
 			// the authorisation OIDs are safe to carry.
-			return c.reissueLeafLocked(ctx, subject, presentedCert, presentedCert.PublicKey)
+			return c.reissueLeafLocked(ctx, subject, presentedCert, presentedCert.PublicKey, &signed)
 		}()
 		if err != nil {
 			return err
@@ -2138,5 +2174,6 @@ func (c *CA) AutoRenew(ctx context.Context, presentedCert *x509.Certificate) ([]
 		}
 		return nil
 	})
+	signed.log(subject)
 	return out, err
 }

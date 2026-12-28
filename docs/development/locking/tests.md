@@ -179,7 +179,7 @@ in `allowedLockNesting` and a line in the
 failure message names the
 offending pair.
 
-Four things that file pins which nothing else does:
+Five things that file pins which nothing else does:
 
 - **Rule 4's "release `c.mu` before entering another `WithLock`".** `c.mu` is
   unexported, so no spec outside `internal/ca` can probe it, and the per-caller
@@ -213,6 +213,12 @@ Four things that file pins which nothing else does:
   release from v1.0.0-beta2. The file's header comment lists some of the
   mutations it does not drive, not all: `MergeFetchedUpstreamCRLs` and
   `LoadOrCreateCAKey`, for example, are undriven and unlisted there.
+- **`Certificate signed` is written once per issuance, with no lock held.** A log
+  destination that blocks would otherwise extend every other replica's wait for
+  the lock ([#492](https://github.com/voxpupuli/vx-cadno/issues/492)). A table
+  drives each issuance path and checks that the subject lock and `c.mu` are
+  released by the time the record is written. A new path calls `issuance.log`
+  after releasing both, and adds an `Entry` to that table.
 
 What the observer does **not** see, stated because a check that never reaches a
 class of acquisition reports a clean graph exactly as a check that reached it
@@ -250,12 +256,8 @@ would:
   half is pinned by the spec above.
 
 `GenerateWithOptions` also holds both locks, on its `ReplaceExisting`
-path. Neither mechanism above reaches it: it is not in the per-caller fixture,
-and the edge observer does not drive it either — that spec's setup calls
-`Generate`, which takes `subject:<name>` alone and so records no pair. It is a
-worked instance of the "any caller the specs do not drive" bullet above, and its
-`subject:<name>` → `crl` pair is already sanctioned by `allowedLockNesting`, so
-nothing there fails; the pair is never observed. Two things are pinned
+path. The edge observer drives that path and checks its `subject:<name>` → `crl`
+pair, but it is not in the per-caller fixture. Two things are pinned
 for it separately, in
 [generate_test.go](../../../internal/ca/generate_test.go):
 

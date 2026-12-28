@@ -91,13 +91,13 @@ import (
 // GenerateWithOptions' revoke of the certificate it replaces — reach
 // revokeSubject or revokeSerialLocked directly rather than coming through here.
 //
-// revoked reports whether this call added any of subject's certificates to the
-// CRL: it is false when they were all there already. It can be true beside an
+// revoked is how many of subject's certificates this call added to the CRL: it
+// is zero when they were all there already. It can be non-zero beside an
 // error, when some were revoked and another could not be found or recorded, so
 // a caller counting revocations reads it first.
-func (c *CA) Revoke(ctx context.Context, subject string) (revoked bool, err error) {
+func (c *CA) Revoke(ctx context.Context, subject string) (revoked int, err error) {
 	if err := ValidateSubject(subject); err != nil {
-		return false, err
+		return 0, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
@@ -121,7 +121,7 @@ func (c *CA) Revoke(ctx context.Context, subject string) (revoked bool, err erro
 		return err
 	})
 	out.log(subject)
-	return len(out.added) > 0, err
+	return len(out.added), err
 }
 
 // ErrSubjectUnknown is returned by Revoke for a subject the inventory has no

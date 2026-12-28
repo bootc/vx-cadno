@@ -1178,9 +1178,11 @@ third attribute, `renewal`. Its value is `same key` when the renewed certificate
 keeps the original's key (an auto-renewal, or a renewal CSR over that key), or
 `re-key` when a renewal CSR moved the grant onto a new key.
 
-`--force` emits a second record for the certificate it retired: `Revoked a
+Every certificate `generate` issues, with a grant or without, also writes
+`Certificate signed` at `INFO`, with `subject`, `serial`, `not_before` and
+`not_after`. `--force` emits a further record for the certificate it retired: `Revoked a
 certificate to make room for its replacement`, at `INFO`, with `subject` and
-`serial`. That one is an ordinary log record, with no `event`.
+`serial`. Those two are ordinary log records, with no `event`.
 
 Match on `event` and the attribute names, not on the message or a copied line:
 the message may be reworded in any release, and the two sinks use different
