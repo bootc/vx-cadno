@@ -509,8 +509,8 @@ func sqliteDSNWithDefaults(dsn string) string {
 }
 
 // errSQLRequestTimeout is the cause of a context that sql_request_timeout_sec
-// ended, and not the caller's own deadline.
-var errSQLRequestTimeout = errors.New("sql_request_timeout_sec ran out")
+// ended, and not the caller's own deadline. Its text is the setting to raise.
+var errSQLRequestTimeout = errors.New("sql_request_timeout_sec")
 
 // callCtx layers the backend's per-call timeout on top of the caller's context.
 // Caller cancellation always wins; with no caller deadline b.timeout bounds the

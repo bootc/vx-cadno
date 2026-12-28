@@ -20,6 +20,7 @@ package storage
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -32,6 +33,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 // fakePostgres speaks just enough of PostgreSQL's protocol to log a client in
@@ -50,7 +52,22 @@ type fakePostgres struct {
 	delay time.Duration
 	// stopReading leaves everything after the login unread.
 	stopReading bool
+	// refuseAt answers a statement containing it with the error refuseWith, and
+	// then hangs up if that is a FATAL or a PANIC. hangUpAt closes the connection
+	// instead of answering one.
+	refuseAt   string
+	refuseWith string
+	hangUpAt   string
 }
+
+// postgresError is the body of an error as PostgreSQL sends it.
+func postgresError(severity, code string) string {
+	return "S" + severity + "\x00V" + severity + "\x00C" + code + "\x00Mrefused by the fake\x00\x00"
+}
+
+// pgbouncerError is the body of the error PgBouncer sends when it loses the
+// server. It lacks the V field, which is the one pgdriver takes the severity from.
+const pgbouncerError = "SFATAL\x00C08P01\x00Mserver conn crashed?\x00\x00"
 
 // start listens on network ("tcp" or "unix") and returns the DSN to reach it.
 func (f *fakePostgres) start(network string) string {
@@ -79,9 +96,10 @@ func (f *fakePostgres) start(network string) string {
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				f.serve(conn)
-				// Silent from here, with the connection still open.
-				<-done
+				if f.serve(conn) {
+					// Silent from here, with the connection still open.
+					<-done
+				}
 			}()
 		}
 	}()
@@ -92,10 +110,11 @@ func (f *fakePostgres) start(network string) string {
 	return "postgres://u:p@" + ln.Addr().String() + "/ca?sslmode=disable"
 }
 
-// serve returns when the server falls silent or the client goes away.
-func (f *fakePostgres) serve(conn net.Conn) {
+// serve returns when the server falls silent or the client goes away, and reports
+// whether the connection is to be left open. The alternative is hanging up.
+func (f *fakePostgres) serve(conn net.Conn) bool {
 	if f.mute {
-		return
+		return true
 	}
 	in := bufio.NewReader(conn)
 	send := func(kind byte, payload string) {
@@ -114,30 +133,42 @@ func (f *fakePostgres) serve(conn net.Conn) {
 
 	// The first message has no type byte: a request for TLS, or the startup.
 	if _, ok := read(); !ok {
-		return
+		return false
 	}
 	if f.muteTLS {
 		_, _ = conn.Write([]byte("S"))
-		return
+		return true
 	}
 	send('R', "\x00\x00\x00\x00") // AuthenticationOk
 	send('Z', "I")
 	if f.stopReading {
-		return
+		return true
 	}
 	for {
 		if _, err := in.ReadByte(); err != nil {
-			return
+			return false
 		}
 		query, ok := read()
-		if !ok || f.silentAt != "" && strings.Contains(query, f.silentAt) {
-			return
+		at := func(s string) bool { return s != "" && strings.Contains(query, s) }
+		if !ok || at(f.hangUpAt) {
+			return false
+		}
+		if at(f.silentAt) {
+			return true
+		}
+		if at(f.refuseAt) {
+			send('E', f.refuseWith)
+			if strings.HasPrefix(f.refuseWith, "SFATAL") || strings.HasPrefix(f.refuseWith, "SPANIC") {
+				return false
+			}
+			send('Z', "I")
+			continue
 		}
 		time.Sleep(f.delay)
 		if f.silentRows && strings.HasPrefix(query, "SELECT") {
 			// One int4 column called "n", and then no DataRow.
 			send('T', "\x00\x01n\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x17\x00\x04\xff\xff\xff\xff\x00\x00")
-			return
+			return true
 		}
 		send('C', "OK\x00")
 		send('Z', "I")
@@ -182,37 +213,95 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 	}
 
 	bg := context.Background()
+	ourLimit := ContainSubstring("no answer within 300ms (sql_request_timeout_sec)")
+	loginLimit := ContainSubstring("logging in did not finish within 300ms (sql_request_timeout_sec)")
+	theSetting := ContainSubstring("sql_request_timeout_sec")
+	unknownOutcome := ContainSubstring("the change may or may not have been saved")
+	commit := func(b *SQLBackend) error {
+		return b.db.RunInTx(bg, nil, func(context.Context, bun.Tx) error { return nil })
+	}
+	rollback := func(b *SQLBackend) error {
+		tx, err := b.db.BeginTx(bg, nil)
+		if err != nil {
+			return err
+		}
+		return tx.Rollback()
+	}
+	readRows := func(b *SQLBackend) error {
+		var n []int
+		return b.db.NewRaw("SELECT n").Scan(bg, &n)
+	}
 
 	Describe("a server that stops answering", func() {
 		// None of these gives the driver a deadline: it drops the context for
 		// COMMIT, ROLLBACK and result rows, and the rest are called without one.
-		DescribeTable("does not hang a call that has no deadline",
-			func(server fakePostgres, call func(b *SQLBackend) error) {
+		DescribeTable("does not hang a call that has no deadline, and names the setting that limits it",
+			func(server fakePostgres, named OmegaMatcher, call func(b *SQLBackend) error) {
 				b := open(server.start("tcp"))
 				err := expectPrompt(func() error { return call(b) })
 				Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+				Expect(err).To(MatchError(named))
 			},
-			Entry("connecting", fakePostgres{mute: true},
+			Entry("connecting", fakePostgres{mute: true}, loginLimit,
 				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
-			Entry("a ping", fakePostgres{silentAt: "SELECT 1"},
+			Entry("a ping", fakePostgres{silentAt: "SELECT 1"}, ourLimit,
 				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
-			Entry("beginning a transaction", fakePostgres{silentAt: "BEGIN"},
+			Entry("beginning a transaction", fakePostgres{silentAt: "BEGIN"}, ourLimit,
 				func(b *SQLBackend) error { _, err := b.db.BeginTx(bg, nil); return err }),
-			Entry("committing", fakePostgres{silentAt: "COMMIT"}, func(b *SQLBackend) error {
-				return b.db.RunInTx(bg, nil, func(context.Context, bun.Tx) error { return nil })
-			}),
-			Entry("rolling back", fakePostgres{silentAt: "ROLLBACK"}, func(b *SQLBackend) error {
-				tx, err := b.db.BeginTx(bg, nil)
-				if err != nil {
-					return err
-				}
-				return tx.Rollback()
-			}),
-			Entry("reading rows", fakePostgres{silentRows: true}, func(b *SQLBackend) error {
-				var n []int
-				return b.db.NewRaw("SELECT n").Scan(bg, &n)
-			}),
+			Entry("committing", fakePostgres{silentAt: "COMMIT"}, ourLimit, commit),
+			Entry("rolling back", fakePostgres{silentAt: "ROLLBACK"}, ourLimit, rollback),
+			Entry("reading rows", fakePostgres{silentRows: true}, ourLimit, readRows),
 		)
+
+		DescribeTable("does not name the setting when a timeout in the DSN ends the call",
+			func(server fakePostgres, param string, call func(b *SQLBackend) error) {
+				b := open(server.start("tcp") + "&" + param)
+				err := expectPrompt(func() error { return call(b) })
+				Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+				Expect(err).NotTo(MatchError(theSetting))
+			},
+			Entry("connecting, read_timeout", fakePostgres{mute: true}, "read_timeout=50ms",
+				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
+			Entry("connecting, timeout", fakePostgres{mute: true}, "timeout=50ms",
+				func(b *SQLBackend) error { return b.db.PingContext(bg) }),
+			Entry("committing", fakePostgres{silentAt: "COMMIT"}, "read_timeout=50ms", commit),
+			Entry("rolling back", fakePostgres{silentAt: "ROLLBACK"}, "read_timeout=50ms", rollback),
+			Entry("reading rows", fakePostgres{silentRows: true}, "read_timeout=50ms", readRows),
+		)
+
+		It("names the setting when an operation's own limit ends the login it needs", func() {
+			b := open((&fakePostgres{mute: true}).start("tcp"))
+			Expect(expectPrompt(func() error { return b.EnsureReady(bg) })).To(MatchError(loginLimit))
+		})
+
+		It("does not name the setting when the caller's deadline ends the login", func() {
+			b := open((&fakePostgres{mute: true}).start("tcp"))
+			ctx, cancel := context.WithTimeout(bg, requestTimeout/3)
+			defer cancel()
+			err := expectPrompt(func() error { return b.db.PingContext(ctx) })
+			Expect(err).To(Or(MatchError(os.ErrDeadlineExceeded), MatchError(context.DeadlineExceeded)))
+			Expect(err).NotTo(MatchError(theSetting))
+		})
+
+		It("does not name the setting when the caller had already given the login up", func() {
+			// The driver does not notice, and waits until the limit all the same.
+			b := open((&fakePostgres{mute: true}).start("tcp"))
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			time.AfterFunc(requestTimeout/3, cancel)
+			err := expectPrompt(func() error { return b.db.PingContext(ctx) })
+			Expect(err).To(HaveOccurred())
+			Expect(err).NotTo(MatchError(theSetting))
+		})
+
+		It("names the setting when the connection notices the login's deadline first", func() {
+			connector := pgdriver.NewConnector(pgdriver.WithDSN("postgres://u:p@db/ca?sslmode=disable"))
+			connector.Config().Dialer = func(context.Context, string, string) (net.Conn, error) {
+				return &earlyConn{by: postgresDeadlineSlack / 2}, nil
+			}
+			_, err := postgresConnector{connector, requestTimeout}.Connect(bg)
+			Expect(err).To(And(MatchError(os.ErrDeadlineExceeded), MatchError(loginLimit)))
+		})
 
 		It("does not hang a TLS handshake", func() {
 			dsn := (&fakePostgres{muteTLS: true}).start("tcp")
@@ -221,7 +310,7 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			// The connection's deadline and the context's are the same moment,
 			// and either can be what ends the handshake.
 			Expect(err).To(Or(MatchError(os.ErrDeadlineExceeded), MatchError(context.DeadlineExceeded)))
-			Expect(err).To(MatchError(ContainSubstring("TLS handshake failed")))
+			Expect(err).To(MatchError(And(ContainSubstring("TLS handshake failed"), loginLimit)))
 		})
 
 		It("does not spend a caller's longer deadline on logging in", func() {
@@ -231,7 +320,7 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			Expect(expectPrompt(func() error {
 				_, err := b.AcquireLock(ctx, "crl")
 				return err
-			})).To(MatchError(os.ErrDeadlineExceeded))
+			})).To(And(MatchError(os.ErrDeadlineExceeded), MatchError(loginLimit)))
 		})
 
 		It("does not keep a named lock when it will not answer the unlock", func() {
@@ -256,8 +345,45 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			Expect(expectPrompt(func() error {
 				_, err := b.db.ExecContext(bg, statement)
 				return err
-			})).To(MatchError(os.ErrDeadlineExceeded))
+			})).To(And(MatchError(os.ErrDeadlineExceeded), MatchError(ourLimit)))
 		})
+	})
+
+	Describe("a transaction whose end goes wrong", func() {
+		DescribeTable("says that the change may have been saved only when it may have been",
+			func(server fakePostgres, param string, unknown bool, end func(b *SQLBackend) error) {
+				b := open(server.start("tcp") + param)
+				err := expectPrompt(func() error { return end(b) })
+				Expect(err).To(HaveOccurred())
+				if unknown {
+					Expect(err).To(MatchError(unknownOutcome))
+				} else {
+					Expect(err).NotTo(MatchError(unknownOutcome))
+				}
+			},
+			Entry("no answer to the commit", fakePostgres{silentAt: "COMMIT"}, "", true, commit),
+			Entry("no answer within the DSN's timeout", fakePostgres{silentAt: "COMMIT"}, "&read_timeout=50ms", true, commit),
+			Entry("connection lost at the commit", fakePostgres{hangUpAt: "COMMIT"}, "", true, commit),
+			Entry("commit refused", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "40001")}, "", false, commit),
+			Entry("session ended by the server, FATAL", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("FATAL", "57P01")}, "", true, commit),
+			Entry("session ended by the server, PANIC", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("PANIC", "XX000")}, "", true, commit),
+			Entry("server lost by PgBouncer", fakePostgres{refuseAt: "COMMIT", refuseWith: pgbouncerError}, "", true, commit),
+			Entry("server lost by another proxy", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "08006")}, "", true, commit),
+			Entry("completion unknown to the server", fakePostgres{refuseAt: "COMMIT", refuseWith: postgresError("ERROR", "40003")}, "", true, commit),
+			Entry("connection already closed", fakePostgres{}, "", false, func(b *SQLBackend) error {
+				conn, err := b.db.Conn(bg)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = conn.Close() }()
+				tx, err := conn.BeginTx(bg, nil)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(conn.Raw(func(dc any) error { return dc.(*postgresSession).Close() })).To(Succeed())
+				return tx.Commit()
+			}),
+			Entry("nothing to save", fakePostgres{hangUpAt: "COMMIT"}, "", false, func(b *SQLBackend) error {
+				return b.db.RunInTx(bg, &sql.TxOptions{ReadOnly: true}, func(context.Context, bun.Tx) error { return nil })
+			}),
+			Entry("connection lost at the rollback", fakePostgres{hangUpAt: "ROLLBACK"}, "", false, rollback),
+		)
 	})
 
 	Describe("a call that has a deadline", func() {
@@ -297,11 +423,54 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			b := open(dsn + "&write_timeout=100ms")
 			ctx, cancel := context.WithTimeout(bg, roomy)
 			defer cancel()
-			Expect(expectPrompt(func() error {
+			err := expectPrompt(func() error {
 				_, err := b.db.ExecContext(ctx, "SELECT '"+strings.Repeat("x", 32<<20)+"'")
 				return err
-			})).To(MatchError(os.ErrDeadlineExceeded))
+			})
+			Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+			Expect(err).NotTo(MatchError(theSetting))
 		})
+
+		It("is not reported as our limit on a connection that has used ours", func() {
+			b := open((&fakePostgres{silentAt: "SLOW"}).start("tcp"))
+			conn, err := b.db.Conn(bg)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = conn.Close() }()
+			_, err = conn.ExecContext(bg, "UPDATE t")
+			Expect(err).NotTo(HaveOccurred())
+
+			ctx, cancel := context.WithTimeout(bg, requestTimeout/3)
+			defer cancel()
+			err = expectPrompt(func() error {
+				_, err := conn.ExecContext(ctx, "SLOW")
+				return err
+			})
+			Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+			Expect(err).NotTo(MatchError(theSetting))
+		})
+
+		DescribeTable("takes over from our limit, and gives way to it, in what the error says too",
+			func(set func(c net.Conn, t time.Time) error, call func(c net.Conn) error) {
+				near, far := net.Pipe()
+				defer func() { _, _ = near.Close(), far.Close() }()
+				conn := &postgresConn{Conn: near, fallback: requestTimeout / 3}
+				for range 2 {
+					Expect(set(conn, time.Time{})).To(Succeed())
+					err := expectPrompt(func() error { return call(conn) })
+					Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+					Expect(err).To(MatchError(theSetting))
+
+					Expect(set(conn, time.Now().Add(requestTimeout/3))).To(Succeed())
+					err = expectPrompt(func() error { return call(conn) })
+					Expect(err).To(MatchError(os.ErrDeadlineExceeded))
+					Expect(err).NotTo(MatchError(theSetting))
+				}
+			},
+			Entry("SetReadDeadline", net.Conn.SetReadDeadline, readByte),
+			Entry("SetWriteDeadline", net.Conn.SetWriteDeadline, writeByte),
+			Entry("SetDeadline, reading", net.Conn.SetDeadline, readByte),
+			Entry("SetDeadline, writing", net.Conn.SetDeadline, writeByte),
+		)
 
 		It("reads a DSN timeout of 0 as no timeout", func() {
 			Expect(exec(open(slow.start("tcp")+"&timeout=0"), roomy)).To(Succeed())
@@ -345,6 +514,19 @@ var _ = Describe("PostgreSQL I/O limits", func() {
 			Expect(err).To(MatchError(os.ErrDeadlineExceeded))
 			Expect(err).To(MatchError(And(ContainSubstring(`lock "crl"`), ContainSubstring("sql_request_timeout_sec"),
 				ContainSubstring("another vx-cadno or a migration probably holds it"))))
+			Expect(err).NotTo(MatchError(ContainSubstring("DSN")))
+			expectNothingKept()
+		})
+
+		It("does not name the request timeout when a timeout in the DSN ends the wait", func() {
+			b = open((&fakePostgres{silentAt: "pg_advisory_lock"}).start("tcp") + "&read_timeout=50ms")
+			err := expectPrompt(func() error {
+				_, err := b.AcquireLock(bg, "crl")
+				return err
+			})
+			Expect(err).To(MatchError(And(ContainSubstring("a timeout set in the DSN ran out"),
+				ContainSubstring("another vx-cadno or a migration probably holds it"))))
+			Expect(err).NotTo(MatchError(theSetting))
 			expectNothingKept()
 		})
 
@@ -392,3 +574,22 @@ type timerlessContext struct {
 }
 
 func (c timerlessContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func readByte(c net.Conn) error  { _, err := c.Read(make([]byte, 1)); return err }
+func writeByte(c net.Conn) error { _, err := c.Write([]byte("x")); return err }
+
+// earlyConn is a connection on which nothing is ever answered, and which notices
+// a read deadline by before it is due.
+type earlyConn struct {
+	net.Conn
+	by       time.Duration
+	deadline time.Time
+}
+
+func (c *earlyConn) Write(p []byte) (int, error)       { return len(p), nil }
+func (c *earlyConn) SetWriteDeadline(time.Time) error  { return nil }
+func (c *earlyConn) SetReadDeadline(t time.Time) error { c.deadline = t; return nil }
+func (c *earlyConn) Read([]byte) (int, error) {
+	time.Sleep(time.Until(c.deadline.Add(-c.by)))
+	return 0, os.ErrDeadlineExceeded
+}

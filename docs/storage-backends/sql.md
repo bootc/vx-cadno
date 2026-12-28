@@ -268,11 +268,17 @@ replica's lock (up to a minute), a step of a schema migration
 (`sql_request_timeout_sec`). `read_timeout=10s`, for example, fails a start that
 queues for more than 10 seconds behind another replica's migration. A longer
 value does harm too: it replaces `sql_request_timeout_sec` as the limit on
-committing and on reading each row, described next.
+committing, on rolling back and on reading each row, described next.
 
 `sql_request_timeout_sec` also limits logging in to the database, committing,
-and reading each row of a result, even during a migration. Do not set it lower
-than those can take on a busy database.
+rolling back, and reading each row of a result, even during a migration. Do not
+set it lower than those can take on a busy database.
+
+If the connection is lost or times out while vx-cadno is saving something, the
+database may have saved it or not. The error says so only if that happened while
+writing to the inventory or committing a transaction; for any other write, it
+reports just the lost connection or the timeout. Either way, check before
+repeating the operation.
 
 On the command line, keep the password out of the arguments by putting the DSN
 in a file (see [keeping the database password private](#keeping-the-database-password-private)):
@@ -328,11 +334,9 @@ your own. Each replaces vx-cadno's limit on every read or write, and a
 `readTimeout` ends any statement that takes longer than it to answer, a migration's
 included.
 
-If the connection is lost or times out while vx-cadno is saving something, the
-database may have saved it or not. The error says so only if that happened while
-writing to the inventory or committing a transaction; for any other write, it
-reports just the lost connection or the timeout. Either way, check before
-repeating the operation.
+As with PostgreSQL, a write that fails because the connection was lost or timed
+out may have been saved all the same, and the error does not always say so. Check
+before repeating the operation.
 
 On the command line, as for PostgreSQL:
 
