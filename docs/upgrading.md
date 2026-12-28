@@ -180,10 +180,22 @@ vx-cadno-ctl list --all |
   while read -r name; do
     subject=$(curl -sSf --cacert ca.pem \
       "https://puppet.example.com:8140/puppet-ca/v1/certificate/$name" |
-      openssl x509 -noout -subject -nameopt RFC2253)
-    [ "$subject" = "subject=CN=$name" ] || printf '%s: %s\n' "$name" "$subject"
+      openssl x509 -noout -subject -nameopt RFC2253) || {
+      echo "$name: not checked, could not read its certificate" >&2
+      continue
+    }
+    # LibreSSL, as on macOS, prints a space after "subject=".
+    subject=${subject#subject=}
+    subject=${subject# }
+    [ "$subject" = "CN=$name" ] || printf '%s: %s\n' "$name" "$subject"
   done
 ```
+
+Only a line on standard output, which gives a name and its subject, is a
+certificate to replace. A name reported on standard error as `not checked` could
+not be read: fix the cause and run the command again, and do not clean the name
+because of it. If `vx-cadno-ctl list` itself fails, its error is all you see. That
+means nothing was checked, not that nothing was found.
 
 This reads only the newest certificate for each name listed as `signed`. Other
 certificates with such a subject can still be valid when it prints nothing. It
@@ -201,18 +213,42 @@ one in use, and revoke those serials: [Revoking by name covers every certificate
 the name holds](#revoking-by-name-covers-every-certificate-the-name-holds) gives
 the steps.
 
-To replace a certificate the command did print, clean its name, which revokes
-every unexpired certificate the name holds, then have the node submit a new
-request:
+To replace a certificate the command did print, you clean its name, which revokes
+every unexpired certificate the name holds and cannot be undone. So first check
+that the node's new request can be signed. While
+[`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr)
+is off, the default, a request for any name besides the node's own certname is
+refused. That usually affects a server certificate with DNS alternative names.
+List the names the current certificate has, and check `dns_alt_names` in the
+node's `puppet.conf`, which its new request asks for:
+
+```bash
+curl -sSf --cacert ca.pem \
+  "https://puppet.example.com:8140/puppet-ca/v1/certificate/agent.example.com" |
+  openssl x509 -noout -text | grep -A1 'Subject Alternative Name'
+```
+
+If the node needs other names, set `allow_subject_alt_names: true` and restart
+vx-cadno before you clean. While it is on, autosigning also issues any other node
+the names it asks for, so turn it off again afterwards if you do not otherwise
+need it.
+
+Then clean the name, have the node submit a new request, and sign it:
 
 ```bash
 # On the host running vx-cadno-ctl
 vx-cadno-ctl clean --certname agent.example.com
 
-# On that node
+# On that node; without autosigning, bootstrap waits for the signature
 puppet ssl clean
 puppet ssl bootstrap
+
+# On the host running vx-cadno-ctl, unless autosigning covers the node
+vx-cadno-ctl sign --certname agent.example.com
 ```
+
+The node has no valid certificate from the clean until the new request is signed,
+so replace one node at a time.
 
 Until it expires, the old certificate is still accepted by any service that does
 not check the CRL.
