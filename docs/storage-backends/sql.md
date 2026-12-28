@@ -335,8 +335,9 @@ your own. Each replaces vx-cadno's limit on every read or write, and a
 included.
 
 As with PostgreSQL, a write that fails because the connection was lost or timed
-out may have been saved all the same, and the error does not always say so. Check
-before repeating the operation.
+out may have been saved all the same, and the error does not always say so. The
+same goes for one that fails because the server was shutting down, or could not
+start its next binary log. Check before repeating the operation.
 
 On the command line, as for PostgreSQL:
 
