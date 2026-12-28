@@ -2309,6 +2309,11 @@ func (s *Server) handlePutClean(w http.ResponseWriter, r *http.Request) {
 
 	slog.Debug("Cleaning certificates", "count", len(body.Certnames),
 		"subjects", sanitiseAllForLog(body.Certnames), "client", client)
+	// Before the first revocation: the audit event below is written only once
+	// every node is done, so without this a clean cut off part-way by a restart,
+	// or one that failed for every node, would not say who sent it.
+	slog.Info("Bulk clean requested", "requested_count", len(body.Certnames),
+		"client", client, "client_ip", clientIP(r))
 	result := s.CA.CleanMultiple(r.Context(), body.Certnames)
 	s.recordDestructive(client, len(result.Revoked), len(result.Deleted))
 	auditRevocation(r, "clean", result.RevokedCertificates)

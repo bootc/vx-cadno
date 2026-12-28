@@ -3880,6 +3880,7 @@ certificate that made the request, as `client.cn` and `client.domain` (see
 | `Client deleted certificate request` | a pending request was rejected | `subject`, `client`, `client_ip` |
 | `Client cleaned certificate` | a clean of one node deleted without revoking: a pending request, or an already revoked certificate | `subject`, `client`, `client_ip` |
 | `Client cleaned certificates` | a bulk clean deleted some nodes without revoking anything of theirs, one record for every 32 of them | `deleted` (the names), `deleted_count` (how many this record names), `client`, `client_ip` |
+| `Bulk clean requested` | a bulk clean is about to start, before it touches any node. Written even if every node then fails | `requested_count` (names in the request, repeats included), `client`, `client_ip` |
 | `Certificate revoked` | a request to revoke or clean a node revoked a certificate, one record for each | `subject`, `serial` |
 | `Certificate revoked by serial` | a revocation by serial succeeded, even if that serial was already revoked | `serial`, `subject`, `force` |
 | `Forced revocation by serial` | a revocation by serial sent with `force` succeeded, even if that serial was already revoked | `serial`, `client`, `client_ip` |

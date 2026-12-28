@@ -427,6 +427,40 @@ var _ = Describe("Operator log records at the default level", func() {
 			Expect(record).To(HaveKeyWithValue("deleted_count", BeNumerically("==", 1)))
 		})
 
+		Context("before a bulk clean starts", func() {
+			const requested = "Bulk clean requested"
+
+			// Written first, so that a clean cut off part-way by a restart has
+			// already said who sent it: the audit event comes only at the end.
+			It("names the client ahead of the first revocation", func() {
+				storeNodeCerts(ctx, myCA, "node1.test", "node2.test")
+				Expect(serve("PUT", base+"clean",
+					bulkCleanBody("node1.test", "node2.test", "x\nmsg=forged"))).To(Equal(http.StatusOK))
+				record := only(requested)
+				byClient(record)
+				Expect(record).To(HaveKeyWithValue("requested_count", BeNumerically("==", 3)))
+				Expect(fmt.Sprint(record)).NotTo(Or(ContainSubstring("node1.test"), ContainSubstring("forged")))
+				Expect(strings.Index(logs.String(), requested)).
+					To(BeNumerically("<", strings.Index(logs.String(), "Certificate revoked")))
+			})
+
+			It("names the client when every node then fails", func() {
+				storeNodeCerts(ctx, myCA, "node1.test", "node2.test")
+				backend.get[storage.KeyCRL] = errStorageDown
+				Expect(serve("PUT", base+"clean",
+					bulkCleanBody("node1.test", "node2.test"))).To(Equal(http.StatusOK))
+				Expect(records("Bulk clean failed")).To(HaveLen(2))
+				byClient(only(requested))
+				noRevocationEvent()
+			})
+
+			It("records nothing for a body that names no node or cannot be read", func() {
+				Expect(serve("PUT", base+"clean", bulkCleanBody())).To(Equal(http.StatusBadRequest))
+				Expect(serve("PUT", base+"clean", "{")).To(Equal(http.StatusBadRequest))
+				Expect(records(requested)).To(BeEmpty())
+			})
+		})
+
 		It("audits a bulk clean once, with no second record", func() {
 			storeNodeCerts(ctx, myCA, "node1.test", "node2.test", "node3.test")
 			Expect(serve("PUT", base+"clean",
