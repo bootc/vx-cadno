@@ -33,6 +33,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -244,6 +245,13 @@ var _ = Describe("renew subcommand", func() {
 		It("refuses the certname \"ca\" without contacting the server", func() {
 			_, err := run("--certname", "ca", "--out-dir", outDir)
 			Expect(err).To(MatchError(ca.ErrReservedSubject))
+			Expect(requests.Load()).To(BeZero())
+		})
+
+		// NAME_MAX is 255 bytes, so 248 is the first length "_key.pem" overruns.
+		It("refuses a certname too long for its key file without contacting the server", func() {
+			_, err := run("--certname", strings.Repeat("a", 248), "--out-dir", outDir)
+			Expect(err).To(MatchError(ContainSubstring("checking private key path")))
 			Expect(requests.Load()).To(BeZero())
 		})
 

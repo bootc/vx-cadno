@@ -19,6 +19,7 @@ package ca
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -31,8 +32,13 @@ const maxUnissuableSubjectsLogged = 10
 
 // unissuableSubjects returns the certnames this CA holds a certificate for, and
 // those it holds a pending request for, that ValidateSubject accepts but
-// ValidateNewSubject refuses: names such as "node.example." that were issued
-// or queued before the CA stopped issuing for them. Each list is sorted.
+// ValidateNewSubject refuses as ErrSubjectFormat: names such as
+// "node.example." that were issued or queued before the CA stopped issuing for
+// them. Each list is sorted.
+//
+// Names refused as ErrSubjectTooLong are deliberately left out: the warning
+// built from these lists speaks only of names ending in '.' or '-', and
+// docs/upgrading.md tells operators to clean requests for over-long names.
 //
 // Names that fail ValidateSubject as well are left out. They are not names any
 // route can reach, and nothing here is about them.
@@ -54,7 +60,7 @@ func (c *CA) unissuableSubjects(ctx context.Context) (certs, requests []string, 
 func unissuable(subjects []string) []string {
 	var out []string
 	for _, s := range subjects {
-		if ValidateSubject(s) == nil && ValidateNewSubject(s) != nil {
+		if ValidateSubject(s) == nil && errors.Is(ValidateNewSubject(s), ErrSubjectFormat) {
 			out = append(out, s)
 		}
 	}
@@ -63,9 +69,9 @@ func unissuable(subjects []string) []string {
 }
 
 // WarnUnissuableSubjects logs one WARN when the store holds certificates or
-// pending requests for names this CA no longer issues for (see
-// unissuableSubjects), and nothing when it holds none. Nothing is revoked or
-// removed: the operator decides, and the lookups that revoke and clean by name
+// pending requests for names ending in '.' or '-', which this CA no longer
+// issues for (see unissuableSubjects), and nothing when it holds none. Nothing
+// is revoked or removed: the operator decides, and the lookups that revoke and clean by name
 // still accept these names.
 //
 // The names reach the record as slog attributes, never formatted into the

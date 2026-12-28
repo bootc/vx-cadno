@@ -254,6 +254,16 @@ together is left out.
 `PUT /certificate_request/{subject}` answers `200 OK` when the CSR is accepted,
 whether it was autosigned immediately or queued for manual signing.
 
+A certificate signed from a CSR has one subject attribute, the Common Name, set
+to the certname, as with OpenVox Server. This holds however it is signed: by
+hand, with a `cert_ttl`, in bulk or by autosign. Any other attribute in the
+request's subject (O, OU, a second CN and so on) is left out, and the request is
+not refused for it. vx-cadno logs one `WARN` record for such a submission, and
+another when an operator signs it, with the number of attributes it drops and up
+to 16 of their distinct OIDs, never their values. Authorisation extensions, which
+signing strips, are logged the same way, on submission only. An autosign policy
+still sees the request as it was submitted.
+
 It answers `400 Bad Request` for a CSR that cannot be decoded or parsed, whose
 signature does not verify, or whose Common Name does not match the subject in
 the path. It answers the same for a subject that already holds a CSR or a
@@ -264,6 +274,11 @@ It also answers
 `400`, with the body `Subject hostname format is invalid`, for a subject ending
 in `.` or `-`, as OpenVox Server 8.19.0 and 9.3.0 do. Those are refused
 whatever the autosign policy, because they are decided before it.
+
+It also answers `400`, with the body `Subject name is too long; the limit is 247
+bytes`, for a longer subject, whatever the autosign policy and whatever
+character the subject ends in. The vx-cadno log
+records the name's length and not the name. See [the limit](#certname-length).
 
 Two more refusals are decided only after the autosign policy, when the CSR is
 about to be signed, and both are signing-policy refusals. One is a CSR
@@ -330,6 +345,19 @@ three answers distinguish all three outcomes. `GET
 /certificate_request/{subject}` tells the same three apart without deleting
 anything: `200`, `404`, or `503` when [the request could not be
 read](#when-storage-fails).
+
+### Certname length
+
+vx-cadno issues no certificate for a new name longer than 247 bytes: a filename
+may be 255, and a generated key is stored as `<subject>_key.pem`. CSR
+submission, signing, generation, import and managed certificates all refuse a
+longer one. `PUT /certificate_status` answers `409 Conflict` to `signed` for a
+CSR queued under one before this limit, with a body saying to clean the request,
+and `POST /sign` and `POST /sign/all` list it in `signing-errors`.
+
+As with a name ending in `.` or `-`, the limit applies to issuance only. A
+certificate already held under a longer name can still be looked up, revoked,
+cleaned and [renewed](#certificate-renewal).
 
 ### Duplicate certificate requests
 
@@ -408,9 +436,9 @@ Either way the new certificate recreates the presented one, as OpenVox Server's 
 - CRL distribution points and authority information access, taken from vx-cadno's current `crl_url` and `ocsp_url` (see [configuration](configuration.md)), so a renewed certificate points wherever vx-cadno publishes today;
 - basic constraints, which mark every certificate vx-cadno renews as a leaf.
 
-The subject is re-encoded the way vx-cadno encodes every subject it issues, so a certificate vx-cadno issued keeps it byte for byte. One issued under an imported CA key by earlier software keeps its common attributes (CN, O, OU, C and the like) and loses any other, such as DC or emailAddress.
+The subject is re-encoded the way vx-cadno encodes every subject it issues, so a certificate vx-cadno issued keeps it byte for byte. One issued under an imported CA key by earlier software keeps its common attributes (CN, O, OU, C and the like) and loses any other, such as DC or emailAddress. So a certificate signed with more than a CN, by an earlier release or other software, keeps those attributes each time it is renewed; see [upgrading](upgrading.md#certificates-signed-from-a-csr-carry-only-the-common-name) to find and replace one.
 
-Renewal, here and [by an operator](#renewal-by-an-operator), does not refuse a certname ending in `.` or `-`, which [CSR submission](#csr-management) and every other issuing route do. OpenVox Server's renewal behaves the same way: it reissues a name already issued rather than creating one. So a certificate issued under such a name before vx-cadno refused them keeps renewing; to retire one, revoke or clean it rather than waiting for it to expire.
+Renewal, here and [by an operator](#renewal-by-an-operator), does not refuse a certname ending in `.` or `-`, which [CSR submission](#csr-management) and every other issuing route do. OpenVox Server's renewal behaves the same way: it reissues a name already issued rather than creating one. So a certificate issued under such a name before vx-cadno refused them keeps renewing; to retire one, revoke or clean it rather than waiting for it to expire. The same holds for a name over [the length limit](#certname-length).
 
 A presented certificate carrying no key usage or no extended key usage at all is unrestricted in that respect. It receives vx-cadno's default (`digitalSignature`, `keyEncipherment`; `serverAuth`, `clientAuth`) rather than staying unrestricted. Beyond the extensions listed above and that subject re-encoding, that is the only respect in which a renewal differs from its original, and it can only narrow it.
 
@@ -568,7 +596,8 @@ cleartext, and nothing would authenticate the caller.
 
 This route serialises on the same per-subject lock as signing, so it can block
 while another replica holds that lock. It answers `400 Bad Request` for an
-invalid subject, a subject ending in `.` or `-`, or a bad `?dns=` value, and
+invalid subject, a subject ending in `.` or `-` or [longer than 247
+bytes](#certname-length), or a bad `?dns=` value, and
 `409 Conflict` when the subject already has a certificate.
 
 The key is saved before the certificate is issued. If the key cannot be saved,
@@ -607,7 +636,7 @@ uid](storage-backends/server-side-keys.md#server-side-key-generation-and-the-uid
 | --- | --- | --- |
 | `PUT` | `/certificate/{subject}` | Import a certificate issued outside vx-cadno's normal signing flow into the inventory; admin-only |
 
-Shares its path with `GET /certificate/{subject}` (certificate retrieval, above) but is a distinct, admin-only operation. Request body: raw certificate PEM. `{subject}` must match the certificate's CN or one of its DNS Subject Alternative Names. This lets an operator import under a specific identity even when the certificate's SANs list several names. A `{subject}` ending in `.` or `-` is refused with `400`, as it is everywhere vx-cadno adopts a name or issues one for the first time. A certificate already held under such a name can still be [renewed](#certificate-renewal).
+Shares its path with `GET /certificate/{subject}` (certificate retrieval, above) but is a distinct, admin-only operation. Request body: raw certificate PEM. `{subject}` must match the certificate's CN or one of its DNS Subject Alternative Names. This lets an operator import under a specific identity even when the certificate's SANs list several names. A `{subject}` ending in `.` or `-` is refused with `400`, as it is everywhere vx-cadno adopts a name or issues one for the first time. A certificate already held under such a name can still be [renewed](#certificate-renewal). A `{subject}` over [the length limit](#certname-length) is refused with `400` in the same way.
 
 This is for certificates that were signed by the CA key but never went through `Sign`/`Generate`, most commonly certificates migrated from a legacy CA installation that shared the same CA key material. The certificate's signature must verify against the CA certificate. This is a pure cryptographic check, so an already-expired certificate is still accepted for record-keeping. CA certificates (`IsCA: true`) are rejected. For CA bundle import use `vx-cadno-ctl import` instead, or `vx-cadno import-ca-cert` when the CA key is held by a provider, which `vx-cadno-ctl import` cannot reach. See [offline subcommands on the server binary](operator-cli.md#offline-subcommands-on-the-server-binary).
 
@@ -859,7 +888,7 @@ An existing holder can still obtain a *fresh certificate* carrying the grant, be
 
 ## Differences from OpenVox Server
 
-The routes OpenVox Server also serves are checked against responses recorded from a real OpenVox Server: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
+The routes OpenVox Server also serves are checked against responses recorded from OpenVox Server 8.14.1: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
 
 - The status code must match, and where OpenVox Server sent a body, so must its media type (parameters such as `charset` aside).
 - Every JSON field OpenVox Server sent must be present, with the same JSON type. vx-cadno may add fields, and routes.
@@ -889,6 +918,7 @@ Deliberate, and kept. Items marked *not recorded* are not verified against a rec
 - A CSR whose IP SAN is an IPv4-mapped IPv6 address is unparseable to vx-cadno for the same reason as the certificate above, so it is refused when submitted (`400`), whatever [`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr) says. OpenVox Server's parser reads such an address (*not recorded*).
 - A CSR asking for authorisation extensions is signed with them stripped (`204`), where OpenVox Server refuses it (`409`).
 - *Not recorded:* `POST /sign` and `POST /sign/all` list a CSR queued under a subject ending in `.` or `-` in `signing-errors` rather than signing it, as `PUT /certificate_status` refuses it. OpenVox Server checks the subject only on the single-subject route, so its bulk signing would sign such a CSR, which it can only hold from before 8.19.0.
+- *Not recorded:* a certname longer than 247 bytes is [not issued for](#certname-length). OpenVox Server has no limit of its own.
 - Responses are JSON only: a request asking for pson gets JSON.
 - `POST /certificate_renewal` without a client certificate answers `403` rather than `400`.
 - The CRL is served at `/certificate_revocation_list/ca` only. An empty `certificate_statuses` segment answers `404` and an invalid subject `400`, where OpenVox Server answers `400` and `404`. A method a route does not serve answers `405`. An `If-Modified-Since` that is not an HTTP date, which names the day of the week, is ignored.

@@ -155,6 +155,119 @@ the command again on vx-cadno refuses, and tells you that no stored CRL was sign
 by either certificate. Do not delete the CRL. [Restore the old public
 key](operator-cli.md#import-ca-cert---force-replacing-the-ca-certificate) first.
 
+### Certificates signed from a CSR carry only the Common Name
+
+Earlier releases copied the CSR's subject into the certificate, so an agent
+could put an O, OU, C or similar attribute of its own choosing there. Nothing
+checked it, and a service that trusts the CA certificate and reads O or OU as a
+group would have believed it. Newly signed certificates now carry the CN alone,
+as OpenVox Server's do. An OpenVox agent's own request names nothing but the CN.
+If your own tooling builds requests with other subject attributes and something
+relies on them, newly signed certificates no longer have them. To find that
+tooling after you upgrade, search the vx-cadno log for the `WARN` record `CSR
+contains subject attributes that will be dropped`. Its `subject` is the certname
+in the request and its `oids` are the attributes left out. It is written when a
+request is submitted, and again when an operator signs it.
+
+Certificates already issued do not change, and renewing one
+[keeps its subject](api.md#certificate-renewal). To find them, list every signed
+certificate whose subject is not just its name. Run this where `vx-cadno-ctl` is
+configured, with your server's address and a copy of the CA certificate:
+
+```bash
+vx-cadno-ctl list --all |
+  awk '$2 == "signed" { gsub(/"/, "", $1); print $1 }' |
+  while read -r name; do
+    subject=$(curl -sSf --cacert ca.pem \
+      "https://puppet.example.com:8140/puppet-ca/v1/certificate/$name" |
+      openssl x509 -noout -subject -nameopt RFC2253) || {
+      echo "$name: not checked, could not read its certificate" >&2
+      continue
+    }
+    # LibreSSL, as on macOS, prints a space after "subject=".
+    subject=${subject#subject=}
+    subject=${subject# }
+    [ "$subject" = "CN=$name" ] || printf '%s: %s\n' "$name" "$subject"
+  done
+```
+
+Only a line on standard output, which gives a name and its subject, is a
+certificate to replace. A name reported on standard error as `not checked` could
+not be read: fix the cause and run the command again, and do not clean the name
+because of it. If `vx-cadno-ctl list` itself fails, its error is all you see. That
+means nothing was checked, not that nothing was found.
+
+This reads only the newest certificate for each name listed as `signed`. Other
+certificates with such a subject can still be valid when it prints nothing. It
+cannot show:
+
+- an older, unexpired certificate of a name that has a newer one. This is most
+  likely with `allow_duplicate_certs: true`, where signing a second request
+  leaves the first certificate valid;
+- a certificate of a name you revoked or cleaned on beta1, which could leave an
+  older one valid.
+
+vx-cadno does not keep those certificates, so their subjects cannot be checked.
+Find the names with an unexpired serial that is not on the CRL, other than the
+one in use, and revoke those serials: [Revoking by name covers every certificate
+the name holds](#revoking-by-name-covers-every-certificate-the-name-holds) gives
+the steps.
+
+To replace a certificate the command did print, you clean its name, which revokes
+every unexpired certificate the name holds and cannot be undone. So first check
+that the node's new request can be signed. While
+[`allow_subject_alt_names`](configuration.md#subject-alternative-names-requested-by-a-csr)
+is off, the default, a request for any name besides the node's own certname is
+refused. That usually affects a server certificate with DNS alternative names.
+List the names the current certificate has, and check `dns_alt_names` in the
+node's `puppet.conf`, which its new request asks for:
+
+```bash
+curl -sSf --cacert ca.pem \
+  "https://puppet.example.com:8140/puppet-ca/v1/certificate/agent.example.com" |
+  openssl x509 -noout -text | grep -A1 'Subject Alternative Name'
+```
+
+If the node needs other names, set `allow_subject_alt_names: true` and restart
+vx-cadno before you clean. While it is on, autosigning also issues any other node
+the names it asks for, so turn it off again afterwards if you do not otherwise
+need it.
+
+Then clean the name, have the node submit a new request, and sign it:
+
+```bash
+# On the host running vx-cadno-ctl
+vx-cadno-ctl clean --certname agent.example.com
+
+# On that node; without autosigning, bootstrap waits for the signature
+puppet ssl clean
+puppet ssl bootstrap
+
+# On the host running vx-cadno-ctl, unless autosigning covers the node
+vx-cadno-ctl sign --certname agent.example.com
+```
+
+The node has no valid certificate from the clean until the new request is signed,
+so replace one node at a time.
+
+Until it expires, the old certificate is still accepted by any service that does
+not check the CRL.
+
+### Certnames longer than 247 bytes are no longer issued for
+
+A new certificate or request for a longer certname is now refused: see [certname
+length](api.md#certname-length). No hostname is that long unless it is close to
+the 253-byte DNS maximum.
+
+Certificates already issued under a longer name keep working, and can be looked
+up, revoked, cleaned and renewed. Three things need action:
+
+- a pending request under a longer name can no longer be signed, so clean it;
+- a `managed_certs` entry or `serving_cert` with a longer `certname` is now
+  refused at startup, so shorten it before you upgrade;
+- `vx-cadno-ctl renew` cannot write a `<certname>_key.pem` for a longer name,
+  and stops before it sends anything; renew with `--keep-key` or `--csr`.
+
 ### PostgreSQL and MySQL: stop every replica before you upgrade
 
 The keys and names the SQL backends lock with now derive from the new name.
@@ -480,6 +593,11 @@ A revocation by name and a clean now log `Certificate revoked` at `INFO` for eac
 serial they add to the CRL
 ([#908](https://github.com/voxpupuli/vx-cadno/issues/908)). It replaces `Revoked
 superseded certificate alongside its subject`.
+
+A CSR asking for authorisation extensions is now logged once per submission, as
+`CSR contains authorization extensions that will be stripped`, rather than once
+per extension. The `oid` attribute is replaced by `oids`, up to 16 of them, and
+`stripped`, their number.
 
 A storage failure is no longer reported as something else
 ([#830](https://github.com/voxpupuli/vx-cadno/issues/830)). Update any

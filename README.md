@@ -16,10 +16,10 @@ their certificates; whether they need `ca_server` changed depends on where
 vx-cadno runs (see [agent
 configuration](docs/migrating-from-puppet-server/differences.md#agent-configuration)).
 
-Run it instead of OpenVox Server's built-in (Clojure) CA when you want a small,
-self-contained process that scales out across replicas, keeps its key in
-OpenBao, exports to Kubernetes, or exposes Prometheus metrics, while remaining
-wire-compatible with your existing Puppet or OpenVox fleet.
+vx-cadno needs no JVM. Consider it in place of OpenVox
+Server's built-in (Clojure) CA if you want to run several replicas on shared
+storage, keep the key in OpenBao, export to Kubernetes or collect Prometheus
+metrics. Your existing Puppet or OpenVox fleet works with it over the same API.
 
 > [!NOTE]
 > vx-cadno is in beta: test it before you rely on it for a production fleet. See
@@ -33,7 +33,8 @@ by a human and tested before it is merged.
 
 <a id="authorisation-behaviour-worth-knowing"></a>
 
-**Migrating from OpenVox Server or Puppet Server?** Follow the
+**Migrating from OpenVox Server or Puppet Server?** Start with [deciding whether
+to switch](docs/migrating-from-puppet-server/why-switch.md), then follow the
 [migration guide](docs/migrating-from-puppet-server.md). If your `auth.conf` is
 customised, read
 [authorisation parity](docs/migrating-from-puppet-server/differences.md#authorisation-parity)
@@ -120,7 +121,7 @@ Next, [install it](docs/installing.md) and
 
 ### Certificates and revocation
 
-- [Mutual TLS](docs/api.md#authorization-tiers), with access decided per endpoint, and optional trust in [client certificates from another CA](docs/configuration.md#trusting-client-certificates-from-another-ca).
+- [Mutual TLS](docs/api.md#authorization-tiers), where each endpoint requires a minimum client tier and there is a single administrator tier, plus optional trust in [client certificates from another CA](docs/configuration.md#trusting-client-certificates-from-another-ca).
 - [Revocation](docs/configuration.md#revocation-across-replicas) that reaches every replica, automatic CRL renewal, and an optional [OCSP responder](docs/configuration.md#serving-ocsp).
 - [Upstream CRLs](docs/configuration.md#publishing-an-upstream-crl-chain) fetched and republished when the CA certificate has a parent.
 - [An overlap period](docs/configuration.md#delayed-supersession) after renewal, so a certificate can be replaced without a gap.

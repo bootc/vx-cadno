@@ -2193,7 +2193,8 @@ price. A bare number is refused rather than guessed, because `ttl: 2160` could
 mean either unit.
 
 **`certname` goes through vx-cadno's grammar for a name it issues**, so a bad
-name (one ending in `.` or `-` included) is refused at startup rather than
+name (one ending in `.` or `-`, or [longer than 247
+bytes](api.md#certname-length), included) is refused at startup rather than
 discovered at issuance. Each name occupies the ordinary inventory slot for that
 subject. The certname `ca` is refused at startup as well, here and in
 `serving_cert`. No path that generates a private key accepts it, because the key

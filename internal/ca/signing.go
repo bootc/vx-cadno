@@ -415,10 +415,26 @@ var ErrSubjectFormat = errors.New("subject hostname format is invalid")
 // subject's format (validate-subject! in certificate_authority.clj).
 const SubjectFormatMessage = "Subject hostname format is invalid"
 
+// MaxSubjectLength is the longest certname, in bytes, that a certificate is
+// newly issued for. It is a 255-byte filename less "_key.pem", the longest
+// suffix a certname takes on the filesystem: StorageService.PrivateKeyPath
+// names a generated key so. Certificates and requests add only ".pem", but one
+// limit means every name accepted works on every path.
+const MaxSubjectLength = 247
+
+// ErrSubjectTooLong is returned by ValidateNewSubject for a name longer than
+// MaxSubjectLength. It never carries the name.
+var ErrSubjectTooLong = errors.New("subject name is too long")
+
+// SubjectTooLongMessage is the API's response body for that refusal. OpenVox
+// Server has no such check, so the wording is this program's own.
+const SubjectTooLongMessage = "Subject name is too long; the limit is 247 bytes"
+
 // ValidateNewSubject is ValidateSubject for a path that issues a certificate
 // for subject: submitting or signing a request, generating, importing, and the
 // managed and serving certificates. On top of ValidateSubject it refuses a name
-// ending in '.' or '-', as OpenVox Server 8.19.0 and 9.3.0 do.
+// ending in '.' or '-', as OpenVox Server 8.19.0 and 9.3.0 do, and then one
+// longer than MaxSubjectLength.
 //
 // The trailing '.' is the one that matters. Hostname comparison across OpenVox
 // and Puppet treats "node.example." and "node.example" as the same name, while
@@ -427,7 +443,7 @@ const SubjectFormatMessage = "Subject hostname format is invalid"
 // beside an existing certificate for the second.
 //
 // Lookups keep ValidateSubject, so a certificate issued for such a name before
-// this check existed can still be found, revoked and cleaned by name. So does
+// these checks existed can still be found, revoked and cleaned by name. So does
 // renewal, as on OpenVox Server: it reissues a name already issued rather than
 // creating one.
 // NIST 800-53: SI-10 (Information Input Validation)
@@ -437,6 +453,9 @@ func ValidateNewSubject(subject string) error {
 	}
 	if strings.HasSuffix(subject, ".") || strings.HasSuffix(subject, "-") {
 		return fmt.Errorf("%w: %q ends in %q", ErrSubjectFormat, subject, subject[len(subject)-1:])
+	}
+	if len(subject) > MaxSubjectLength {
+		return fmt.Errorf("%w: %d bytes, limit %d", ErrSubjectTooLong, len(subject), MaxSubjectLength)
 	}
 	return nil
 }
@@ -620,7 +639,8 @@ func sanStrings(dns []string, ips []net.IP, emails []string, uris []*url.URL) []
 }
 
 // maxLoggedSANs bounds how many refused entries reach a log record, and
-// maxLoggedSANValue how long each one may be. The set is requester-supplied and
+// maxLoggedCSRValue how long each one, or any other text quoted from a CSR, may
+// be. The set is requester-supplied and
 // a CSR can carry a great many of them, at whatever length it likes: the body
 // cap on the submission endpoint is a mebibyte, so bounding the count alone
 // still lets one refused CSR write about that much into a single record, on a
@@ -632,21 +652,17 @@ func sanStrings(dns []string, ips []net.IP, emails []string, uris []*url.URL) []
 // imports this package, so the dependency would cycle.
 const (
 	maxLoggedSANs     = 10
-	maxLoggedSANValue = 256
+	maxLoggedCSRValue = 256
 )
 
-// truncateSAN bounds one rendered entry for logging, cutting back to a rune
-// boundary so a multi-byte name is not sliced mid-character. Defensive for the
-// same reason as the fold above: the IA5String constraint means no multi-byte
-// value reaches this from a parsed CSR, so the boundary logic cannot be
-// exercised through the signing path and has no spec. It costs three lines and
-// makes the function correct for any caller, rather than only for the ones the
-// encoding happens to constrain.
-func truncateSAN(s string) string {
-	if len(s) <= maxLoggedSANValue {
+// truncateCSRValue bounds text taken from a CSR before it reaches a log record
+// or an error that is logged, cutting back to a rune boundary so a multi-byte
+// character is not sliced. It does not escape: slog does that.
+func truncateCSRValue(s string) string {
+	if len(s) <= maxLoggedCSRValue {
 		return s
 	}
-	cut := maxLoggedSANValue
+	cut := maxLoggedCSRValue
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
@@ -705,7 +721,7 @@ func (c *CA) checkSubjectAltNames(subject string, csr *x509.CertificateRequest) 
 	// leaves the record's size in the requester's hands.
 	logged = slices.Clone(logged)
 	for i := range logged {
-		logged[i] = truncateSAN(logged[i])
+		logged[i] = truncateCSRValue(logged[i])
 	}
 	slog.Warn("Refusing CSR: requested subject alternative names are not allowed",
 		"subject", subject,
@@ -814,13 +830,15 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 		URIs:           csr.URIs,
 	}
 	// RFC 2818 §3.1: TLS clients match the server name against SANs, not the
-	// CN. When the CSR carries no DNS SAN and promotion is enabled, add the CN
-	// as one so that the issued certificate works with modern TLS stacks. Keyed
+	// CN. When the CSR carries no DNS SAN and promotion is enabled, add the
+	// issued CN as one so that the certificate works with modern TLS stacks. That
+	// is the certname, never the CSR's own CN: a request copied into the store may
+	// name another, which checkSubjectAltNames would not have seen. Keyed
 	// on DNS names rather than on every kind, deliberately: a certificate
 	// holding only an IP SAN still cannot be verified by hostname, and
 	// upstream adds the CN unconditionally.
-	if c.PromoteCNToSAN && len(sans.DNSNames) == 0 && csr.Subject.CommonName != "" {
-		sans.DNSNames = []string{csr.Subject.CommonName}
+	if c.PromoteCNToSAN && len(sans.DNSNames) == 0 {
+		sans.DNSNames = []string{subject}
 	}
 
 	// SECURITY: Copy Puppet OID extensions from the CSR, excluding
@@ -835,7 +853,18 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 		}
 	}
 
-	certPEM, err := c.issueLeafLocked(ctx, subject, csr.Subject, csr.PublicKey, sans, extraExtensions, nil, ttl)
+	// A request copied into the store, or pending since before SaveRequest
+	// warned, has had no record of this. An autosigned one has just had it.
+	if approved == nil {
+		warnDroppedSubjectAttributes(subject, csr)
+	}
+
+	// SECURITY: the subject is the validated certname and nothing else, as
+	// OpenVox Server issues it. Nothing vets the CSR's other attributes, and a
+	// relying party that trusts the CA certificate may read O or OU as a group.
+	// Never pass csr.Subject here.
+	// NIST 800-53: AC-6 (Least Privilege), SI-10 (Information Input Validation)
+	certPEM, err := c.issueLeafLocked(ctx, subject, pkix.Name{CommonName: subject}, csr.PublicKey, sans, extraExtensions, nil, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,6 +1477,53 @@ func (c *CA) CleanMultiple(ctx context.Context, subjects []string) CleanResult {
 	return result
 }
 
+// The bounds on a list of OIDs taken from a CSR for a log record: how many
+// distinct ones, and how many arcs of each.
+const (
+	maxLoggedOIDs    = 16
+	maxLoggedOIDArcs = 32
+)
+
+// appendLoggedOID adds oid's text to list unless it is there already or list is
+// full. crypto/x509 bounds each arc of an OID but not their number, so a long
+// one is cut short. Searching at most maxLoggedOIDs entries keeps a pass over a
+// CSR linear.
+func appendLoggedOID(list []string, oid asn1.ObjectIdentifier) []string {
+	if len(list) == maxLoggedOIDs {
+		return list
+	}
+	var text string
+	if len(oid) > maxLoggedOIDArcs {
+		text = oid[:maxLoggedOIDArcs].String() + "..."
+	} else {
+		text = oid.String()
+	}
+	if slices.Contains(list, text) {
+		return list
+	}
+	return append(list, text)
+}
+
+// warnDroppedSubjectAttributes logs one WARN when csr's subject holds anything
+// but subject as its CN, since signing issues the CN alone. OIDs only: the
+// values are the requester's own text.
+func warnDroppedSubjectAttributes(subject string, csr *x509.CertificateRequest) {
+	var droppedOIDs []string
+	dropped, cnKept := 0, false
+	for _, attr := range csr.Subject.Names {
+		if !cnKept && attr.Type.Equal(oidCommonName) && attr.Value == subject {
+			cnKept = true
+			continue
+		}
+		dropped++
+		droppedOIDs = appendLoggedOID(droppedOIDs, attr.Type)
+	}
+	if dropped > 0 {
+		slog.Warn("CSR contains subject attributes that will be dropped",
+			"subject", subject, "oids", droppedOIDs, "dropped", dropped)
+	}
+}
+
 // SaveRequest validates, persists the CSR, and triggers autosigning if configured.
 //
 // A subject that already has a pending CSR, a signed certificate or a revoked
@@ -1471,7 +1547,9 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 	}
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
-		return false, fmt.Errorf("failed to parse CSR for %s: %w", subject, err)
+		// The parser quotes the request in some errors, a URI SAN for one, and
+		// this error is logged. Text only, so that it can be cut short.
+		return false, fmt.Errorf("failed to parse CSR for %s: %s", subject, truncateCSRValue(err.Error()))
 	}
 
 	// SECURITY: Verify the CSR's proof-of-possession signature before storing.
@@ -1489,19 +1567,28 @@ func (c *CA) SaveRequest(ctx context.Context, subject string, csrPEM []byte) (bo
 	// NIST 800-53: IA-5(2) (PKI-Based Authentication), SI-10 (Information Input Validation)
 	if csr.Subject.CommonName != subject {
 		return false, fmt.Errorf("instance name %s does not match requested key %s",
-			csr.Subject.CommonName, subject)
+			truncateCSRValue(csr.Subject.CommonName), subject)
 	}
 
 	// SECURITY: Warn if the CSR carries authorization-arc OIDs. These will be
 	// stripped during signing but the submission itself is suspicious and may
-	// indicate a privilege escalation attempt.
+	// indicate a privilege escalation attempt. This route is unauthenticated,
+	// so here and below it is one record however much the request carries.
 	// NIST 800-53: AU-6 (Audit Record Review, Analysis, and Reporting)
+	var strippedOIDs []string
+	stripped := 0
 	for _, ext := range csr.Extensions {
 		if IsAuthOID(ext.Id) {
-			slog.Warn("CSR contains authorization extension that will be stripped",
-				"subject", subject, "oid", ext.Id.String())
+			stripped++
+			strippedOIDs = appendLoggedOID(strippedOIDs, ext.Id)
 		}
 	}
+	if stripped > 0 {
+		slog.Warn("CSR contains authorization extensions that will be stripped",
+			"subject", subject, "oids", strippedOIDs, "stripped", stripped)
+	}
+
+	warnDroppedSubjectAttributes(subject, csr)
 
 	slog.Debug("Received CSR", "subject", subject)
 

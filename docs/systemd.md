@@ -301,12 +301,19 @@ Each release publishes a `.deb` and an `.rpm` for amd64 and arm64 as release ass
 
 ### Installing
 
-The two packages differ here on purpose, each following its own distribution's convention:
+The two packages differ here on purpose, each following its own distribution's convention.
+
+On Debian and Ubuntu, installing also enables and starts the service:
 
 ```console
-$ sudo apt install ./vx-cadno_<version>-1_amd64.deb   # Debian, Ubuntu: installs and starts
-$ sudo dnf install ./vx-cadno-<version>-1.x86_64.rpm  # RHEL, Rocky, Fedora: installs only
-$ sudo systemctl enable --now vx-cadno                # EL: creates the CA certificate and key, and starts
+$ sudo apt install ./vx-cadno_<version>-1_amd64.deb
+```
+
+On EL (RHEL, Rocky, Fedora), installing does not start the service, and by default does not enable it, so the second command does both. Starting it creates the CA certificate and key:
+
+```console
+$ sudo dnf install ./vx-cadno-<version>-1.x86_64.rpm
+$ sudo systemctl enable --now vx-cadno
 ```
 
 **On Debian, installing starts vx-cadno**, as installing a daemon does there. The postinst enables `vx-cadno.service` and starts it, which pulls in provisioning, so vx-cadno is serving when `apt install` returns. The start goes through `deb-systemd-invoke`, which honours `policy-rc.d`: a chroot, a container or an image build that forbids starting daemons gets the package installed and enabled but not started, and the install still succeeds. The official Debian container images ship such a `policy-rc.d`. Because the unit is enabled, a machine booted from such an image creates its CA certificate and key at its first boot.
