@@ -433,8 +433,12 @@ else updates the file there, and OpenVox Server would go on serving agents whose
 certificates you have revoked, for good. Restarting it does not help. See [how
 OpenVox Server gets its CRL](file-export.md#how-openvox-server-gets-its-crl).
 
-A copy that stops being refreshed also expires, within 30 days at the default
-settings, and connections checked against it then fail. See [CRL
+A copy that stops being refreshed also expires, after up to 5 years at the default
+settings, and connections checked against it then fail. [A 30-day
+CRL](configuration.md#a-30-day-crl) is recommended, so that this shows sooner. If you
+set it, restart every replica and then run `vx-cadno-ctl reissue-crl`: vx-cadno reads
+the setting only at startup, and the CRL from OpenVox Server keeps its own expiry
+until it is next signed. See [CRL
 lifetime](migrating-from-puppet-server/differences.md#crl-lifetime).
 
 ### OpenVox Server on the same host as vx-cadno
