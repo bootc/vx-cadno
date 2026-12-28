@@ -175,10 +175,14 @@ Its API commands work: `list`, `sign` (including `--ttl`), `revoke`, `clean` and
 
 **Do not run its offline commands on a cadir that vx-cadno is using.** `delete`,
 `prune` and `generate --ca-client` edit the directory directly and do not detect
-a running vx-cadno. A certificate from `generate --ca-client` is missing from the
-inventory, so you cannot revoke it by name until you [import
-it](#certificates-you-already-minted-with-openssl). Use [`vx-cadno generate
+a running vx-cadno. Use [`vx-cadno generate
 --pp-cli-auth`](../operator-cli.md#administrator-credentials) instead.
+
+A certificate from `generate --ca-client` is missing from the inventory, so
+`vx-cadno-ctl revoke --certname` may not find it. With the filesystem backend,
+`vx-cadno-ctl clean --certname` revokes and deletes it, along with any other
+certificate that name holds. To revoke it without deleting it, [import it
+first](#certificates-you-already-minted-with-openssl).
 
 ## Differences to be aware of
 
@@ -208,9 +212,10 @@ To prevent this:
 - Keep every copy refreshed ([step
   8](../migrating-from-puppet-server.md#step-8-keep-openvox-servers-crl-current),
   [file export](../file-export.md)).
-- Turn on [metrics](../metrics.md#enabling-the-exporter) and alert on
+- Turn on [metrics](../metrics.md#enabling-the-exporter), install the
+  [alerting mixin](../../mixin/README.md) and route its
   `VxCadnoCRLExpiringSoon` (3 days left), `VxCadnoCRLExpired` and
-  `VxCadnoExporterDown`. They watch the stored CRL
+  `VxCadnoExporterDown` alerts. They watch the stored CRL
   (`vx_cadno_crl_next_update_timestamp_seconds`), not copies on other hosts.
 - For longer outages, raise `crl_validity_days`. At 90, a current copy has about
   29 to 90 days left, but a host that stops updating trusts revoked certificates

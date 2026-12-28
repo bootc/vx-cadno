@@ -25,15 +25,16 @@ one OpenVox Server is enough, you depend on something under
   [OpenBao](../openbao-transit.md). OpenVox Server reads an unencrypted key file.
 - ECDSA keys as well as RSA, the default (`ca_key_algo`, `leaf_key_algo`).
   OpenVox Server generates RSA only.
-- Stricter requests: CSR signature and key strength checks, [rate
+- Stricter requests: CSR key strength checks, [rate
   limits](../configuration.md#rate-limit), a 1 MiB body limit and [autosign
   safeguards](../configuration.md#the-autosign-executables-path).
 - Renewal revokes the old certificate, [after 24 hours by
   default](../configuration.md#delayed-supersession). `DELETE
   /certificate_status` revokes before deleting; OpenVox Server only deletes.
 - Optional scheduled removal of expired CRL entries
-  (`enable_expired_cert_cleanup`). OpenVox Server drops them only when
-  re-signing a CRL close to expiry.
+  (`enable_expired_cert_cleanup`). OpenVox Server drops them by itself only when
+  re-signing a CRL close to expiry; to remove them sooner, you stop it and run
+  `puppetserver ca prune --remove-expired`.
 - [Prometheus metrics](../metrics.md) (off by default), optional
   [OCSP](../configuration.md#serving-ocsp) for non-agent verifiers, and [signed
   releases with SBOMs](../installing.md#verifying-what-you-downloaded).
