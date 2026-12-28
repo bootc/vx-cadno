@@ -424,10 +424,11 @@
     // Dwell on top of that. Short, because the threshold above already
     // tolerates several failed attempts; together they page fifteen minutes
     // after the last confirmed-current sync, and five minutes after vx-cadno
-    // starts when its targets have never synced at all. A CRL copy still
-    // has at least a third of its lifetime left when this fires, which is the
-    // headroom the alert exists to spend. Until it is fixed, that copy lacks
-    // any revocation made since.
+    // starts when its targets have never synced at all. With the default
+    // refresh window, a CRL copy still has about a third of its lifetime or
+    // more left when this fires, which is the headroom the alert exists to
+    // spend; a shorter crl_refresh_before_sec, or disable_crl_refresh, can
+    // leave less. Until it is fixed, that copy lacks any revocation made since.
     fileExportStaleFor: '5m',
 
     // A configured managed certificate that has never been issued at all. The
