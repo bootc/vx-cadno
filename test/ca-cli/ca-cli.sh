@@ -214,7 +214,8 @@ expect_listed() {  # what want ("state name" lines, sorted)
 "${_COMPOSE[@]}" down --volumes --timeout 2 >/dev/null 2>&1
 _out=$("${_COMPOSE[@]}" build vx-cadno 2>&1) \
     || bail "vx-cadno image builds" "$(printf '%s' "$_out" | tail -5)"
-_out=$("${_COMPOSE[@]}" up -d 2>&1) || bail "the two containers start" "$_out"
+_out=$("${_COMPOSE[@]}" up -d 2>&1) \
+    || bail "the two containers start" "$(printf '%s' "$_out" | tail -5)"
 
 _ready=false
 for _i in $(seq 1 60); do
