@@ -60,9 +60,10 @@ var generatedBodies = map[string]bool{
 }
 
 // fixtureDrift reports every way the fixtures in dir differ from cases():
-// a fixture no case records, a case with no fixture, and a fixture whose
-// request or compare mode is not its case's. A difference means the contract
-// was edited by hand or not re-recorded after cases() changed.
+// a fixture no case records, a case with no fixture, a fixture whose request
+// or compare mode is not its case's, and one recorded from a release other
+// than citedTag. A difference means the contract was edited by hand or not
+// re-recorded after cases() or citedTag changed.
 func fixtureDrift(dir string) []string {
 	var drift []string
 	want := map[string]fixture{}
@@ -82,6 +83,9 @@ func fixtureDrift(dir string) []string {
 		if !ok {
 			drift = append(drift, got.Name+": no case records it")
 			continue
+		}
+		if tag := releaseTag(got.Image); tag != citedTag {
+			drift = append(drift, fmt.Sprintf("%s: recorded from OpenVox Server %s, citedTag is %s", got.Name, tag, citedTag))
 		}
 		if got.Compare != c.Compare {
 			drift = append(drift, fmt.Sprintf("%s: compare %q, case %q", got.Name, got.Compare, c.Compare))
@@ -227,6 +231,8 @@ var _ = Describe("the committed contract", func() {
 			"sign: description or sources differ from the case"),
 		Entry("edited sources", editFixture("clean", func(f map[string]any) { f["sources"] = []string{"elsewhere.clj:1-2"} }),
 			"clean: description or sources differ from the case"),
+		Entry("a fixture recorded from another release", editFixture("clean", func(f map[string]any) { f["image"] = imagePrefix + "99.0.0-main@sha256:abc" }),
+			"clean: recorded from OpenVox Server 99.0.0, citedTag is "),
 		Entry("a fixture no case records", func(dir string) {
 			editFixture("crl-get", func(f map[string]any) { f["name"] = "orphan" })(dir)
 			b, err := os.ReadFile(filepath.Join(dir, "crl-get.json"))
@@ -784,6 +790,13 @@ var _ = Describe("the cited release", func() {
 
 	It("refuses an image built from any other release", func() {
 		Expect(checkCitedRelease(imagePrefix + "99.0.0-main@sha256:abc")).To(MatchError(ContainSubstring("move citedTag")))
+	})
+
+	It("is the release the API reference names", func() {
+		doc, err := os.ReadFile("../../../docs/api.md")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(doc)).To(ContainSubstring("recorded from OpenVox Server "+citedTag+":"),
+			"update the release named under Differences from OpenVox Server")
 	})
 })
 

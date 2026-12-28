@@ -859,7 +859,7 @@ An existing holder can still obtain a *fresh certificate* carrying the grant, be
 
 ## Differences from OpenVox Server
 
-The routes OpenVox Server also serves are checked against responses recorded from a real OpenVox Server: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
+The routes OpenVox Server also serves are checked against responses recorded from OpenVox Server 8.14.1: the `Puppet CA API contract` specs in `internal/api/contract_test.go` (see [the contract](development/testing.md#the-puppet-ca-api-contract)). The rule is that vx-cadno may add, but not take away:
 
 - The status code must match, and where OpenVox Server sent a body, so must its media type (parameters such as `charset` aside).
 - Every JSON field OpenVox Server sent must be present, with the same JSON type. vx-cadno may add fields, and routes.

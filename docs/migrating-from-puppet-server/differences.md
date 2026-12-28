@@ -1,6 +1,6 @@
 # Mappings and differences from OpenVox Server
 
-For operators migrating from OpenVox Server or Puppet Server. Back to [Migrating from OpenVox Server (or Puppet Server) to vx-cadno](../migrating-from-puppet-server.md).
+For operators migrating from OpenVox Server or Puppet Server. Back to [Migrating from OpenVox Server (or Puppet Server) to vx-cadno](../migrating-from-puppet-server.md). If you are still deciding, read [deciding whether to switch to vx-cadno](why-switch.md).
 
 ## Directory layout mapping
 
@@ -154,7 +154,7 @@ Those agents must re-enrol.
 | `puppetserver ca clean --certname <name>` | `vx-cadno-ctl clean --certname <name>` | Revoke + delete. Exits `0` for a subject holding only a request, where `puppetserver ca` exits `24` |
 | `puppetserver ca setup` | `vx-cadno-ctl setup --cadir <path>` | |
 | `puppetserver ca import` | `vx-cadno-ctl import --cadir <path> ...` | |
-| `puppetserver ca generate` | `vx-cadno-ctl generate --certname <name>` | Needs a running server. Use `vx-cadno generate --certname <name> --ttl <duration>` to mint offline, which is also the only way to mint a *new* `pp_cli_auth` certificate |
+| `puppetserver ca generate` | `vx-cadno-ctl generate --certname <name>` | Needs a running server. Use `vx-cadno generate --certname <name> --ttl <duration>` to mint offline, which is also the only supported way to mint a *new* `pp_cli_auth` certificate (see [using `puppetserver ca`](#using-puppetserver-ca-against-vx-cadno)) |
 | `puppetserver ca migrate` | Not provided | Upstream moves the CA directory to Puppet Server's own location. vx-cadno starts on the directory where it is. `vx-cadno-ctl migrate` is a different command, which copies a store between [storage backends](../storage-backends/migrating.md#migrating-between-backends) |
 | `puppetserver ca prune` | Not provided | [#647](https://github.com/voxpupuli/vx-cadno/issues/647). The opt-in expired-certificate cleanup ([`enable_expired_cert_cleanup`](../configuration.md#config-file)) removes expired certificates from the CRL on a timer |
 | `puppetserver ca delete` | Not provided | [#649](https://github.com/voxpupuli/vx-cadno/issues/649). The same cleanup deletes expired certificates from storage. `clean` deletes one subject's certificate, but revokes it as well |
@@ -168,7 +168,64 @@ ca` accepts, is refused as an invalid name, and `list` takes no `--certname`
 
 The exit statuses are listed in [the operator CLI reference](../operator-cli.md#exit-status).
 
+### Using `puppetserver ca` against vx-cadno
+
+Its API commands work: `list`, `sign` (including `--ttl`), `revoke`, `clean` and
+`generate`, checked with version 3.3.0.
+
+**Do not run its offline commands on a cadir that vx-cadno is using.** `delete`,
+`prune` and `generate --ca-client` edit the directory directly and do not detect
+a running vx-cadno. Use [`vx-cadno generate
+--pp-cli-auth`](../operator-cli.md#administrator-credentials) instead.
+
+A certificate from `generate --ca-client` is missing from the inventory, so
+`vx-cadno-ctl revoke --certname` may not find it. With the filesystem backend,
+`vx-cadno-ctl clean --certname` revokes and deletes it, along with any other
+certificate that name holds. To revoke it without deleting it, [import it
+first](#certificates-you-already-minted-with-openssl).
+
 ## Differences to be aware of
+
+### CRL lifetime
+
+With Puppet's default, `certificate_revocation = chain`, an expired CRL copy
+blocks connections. vx-cadno's CRL expires far sooner than OpenVox Server's:
+
+| | OpenVox Server 9.3.0 | vx-cadno, by default |
+| --- | --- | --- |
+| A new CRL is valid for | 5 years | 30 days (`crl_validity_days`) |
+| Re-signed with nothing revoked when | under 30 days remain, checked daily | under 10 days remain (`crl_refresh_before_sec`), checked hourly |
+
+Once hosts hold a 30-day CRL, at the defaults:
+
+- If vx-cadno stops, a current copy refreshed daily has about 9 to 30 days left.
+- A host that stops refreshing, or fetched the CRL once by hand, has at most 30
+  days.
+- A host that never fetches from vx-cadno keeps the long-lived copy and never
+  learns of new revocations.
+
+An agent cannot recover from an expired copy, because it needs that copy to fetch
+a new one. Delete its `crl.pem` (the `hostcrl` setting) and run it again.
+
+To prevent this:
+
+- Keep every copy refreshed ([step
+  8](../migrating-from-puppet-server.md#step-8-keep-openvox-servers-crl-current),
+  [file export](../file-export.md)).
+- Turn on [metrics](../metrics.md#enabling-the-exporter), install the
+  [alerting mixin](../../mixin/README.md) and route its
+  `VxCadnoCRLExpiringSoon` (3 days left), `VxCadnoCRLExpired` and
+  `VxCadnoExporterDown` alerts. They watch the stored CRL
+  (`vx_cadno_crl_next_update_timestamp_seconds`), not copies on other hosts.
+- For longer outages, raise `crl_validity_days`. At 90, a current copy has about
+  29 to 90 days left, but a host that stops updating trusts revoked certificates
+  for longer. It applies from the next re-sign (`vx-cadno-ctl reissue-crl`).
+
+At cutover, the CRL from OpenVox Server, used in place or imported, keeps its
+expiry of up to 5 years. It becomes a 30-day CRL at the first re-sign: usually
+the first revocation (including a renewal's, 24 hours later), `reissue-crl`, or
+when under 10 days remain. So a quiet first few weeks do not show that hosts are
+refreshing. Check one with `openssl crl -in <crl.pem> -noout -nextupdate`.
 
 ### Serial numbers
 
