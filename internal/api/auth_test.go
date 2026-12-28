@@ -1228,6 +1228,10 @@ var _ = Describe("lookupTier classification", func() {
 		Entry("public certificate fetch (prefixed)", "GET", "/puppet-ca/v1/certificate/node1", "node1", "public"),
 		Entry("public CSR submission", "PUT", "/certificate_request/node1", "node1", "public"),
 		Entry("public CRL fetch", "GET", "/certificate_revocation_list/ca", "", "public"),
+		Entry("public status of the CA service", "GET", "/status/v1/simple/ca", "", "public"),
+		Entry("public status summary", "GET", "/status/v1/simple", "", "public"),
+		Entry("unknown status service (default-deny)", "GET", "/status/v1/simple/server", "", "adminOnly"),
+		Entry("status under the CA API prefix (default-deny)", "GET", "/puppet-ca/v1/status/v1/simple/ca", "", "adminOnly"),
 		Entry("CRL reissue is admin-only", "PUT", "/certificate_revocation_list/ca", "", "adminOnly"),
 		// certificate_status is admin-only unless explicitly made public,
 		// matching Puppet Server's shipped auth.conf.

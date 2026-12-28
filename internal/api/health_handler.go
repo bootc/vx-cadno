@@ -19,6 +19,8 @@ package api
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 )
 
@@ -84,4 +86,20 @@ func writeNotReady(w http.ResponseWriter, reason string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	json.NewEncoder(w).Encode(healthResponse{Status: "not_ready", Reason: reason})
+}
+
+const (
+	statusSimplePath   = "/status/v1/simple"
+	statusSimpleCAPath = "/status/v1/simple/ca"
+)
+
+// handleStatusSimple answers as OpenVox Server's status service does when it is
+// up. It reports that a process is using the CA directory, not readiness, so it
+// must answer for as long as requests are served: `puppetserver ca` edits the
+// directory unless the body is exactly "running".
+func handleStatusSimple(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if _, err := io.WriteString(w, "running"); err != nil {
+		slog.Warn("write status response failed", "error", err)
+	}
 }

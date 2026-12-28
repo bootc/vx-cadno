@@ -79,6 +79,8 @@ import (
 //     eight omitted are GET /ocsp/{request}, which shares its classifier arm
 //     with the POST form covered here, and seven duplicates of tierAdminOnly,
 //     a tier three rows already pin.
+//   - Two more rows cover the simple status paths, which like the health
+//     probes are registered at bare paths only and are not among the 20.
 //   - Both the bare and the /puppet-ca/v1-prefixed forms of each path, which
 //     the mux registers separately — see the prefix spec below.
 //   - Only denials emitted by the *middleware*. A handler that refuses with its
@@ -131,6 +133,10 @@ type routeCase struct {
 	name   string
 	method string
 	path   string
+	// bareOnly marks a route Routes() registers without a /puppet-ca/v1 form,
+	// so the prefixed table leaves it out and the registration spec checks that
+	// the prefixed form is not served.
+	bareOnly bool
 	// denied maps clientClass.name to whether the middleware rejects it.
 	denied map[string]bool
 	// fingerprint is a digest of the denied map and changedBy as last recorded.
@@ -652,6 +658,34 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 			fingerprint: "021408dd530f086f",
 			baseline:    "81880de2e07bd2a5",
 		},
+		{
+			// Public, as in OpenVox Server's auth.conf: `puppetserver ca` asks
+			// with no certificate whether the CA directory is in use.
+			name: "public: query the CA status", method: "GET", path: "/status/v1/simple/ca", bareOnly: true,
+			denied: map[string]bool{
+				"none": false, "own-ca-plain": false, "own-ca-allowlisted": false,
+				"own-ca-pp-cli-auth": false, "own-ca-admin-both": false, "own-ca-issued": false,
+				"own-ca-expired": false, "own-ca-revoked": false, "own-ca-server-eku": false,
+				"own-ca-pp-cli-auth-false": false, "untrusted-ca": false,
+				"client-ca-plain": false,
+			},
+			fingerprint: "941e67a982a8c552",
+			baseline:    "519159eccf9d9fbf",
+		},
+		{
+			// Public, as in OpenVox Server's auth.conf. Served to match it:
+			// `puppetserver ca` asks only for /status/v1/simple/ca.
+			name: "public: query the status summary", method: "GET", path: "/status/v1/simple", bareOnly: true,
+			denied: map[string]bool{
+				"none": false, "own-ca-plain": false, "own-ca-allowlisted": false,
+				"own-ca-pp-cli-auth": false, "own-ca-admin-both": false, "own-ca-issued": false,
+				"own-ca-expired": false, "own-ca-revoked": false, "own-ca-server-eku": false,
+				"own-ca-pp-cli-auth-false": false, "untrusted-ca": false,
+				"client-ca-plain": false,
+			},
+			fingerprint: "bc324052409fb327",
+			baseline:    "98b19b0203cdf54d",
+		},
 	}
 
 	// probe runs one route against one client class at pathPrefix and reports
@@ -695,8 +729,12 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 	// collected before asserting, so one route reports all of its own
 	// disagreements at once.
 	routeEntries := make([]TableEntry, 0, len(routes))
+	var prefixedEntries []TableEntry
 	for _, route := range routes {
 		routeEntries = append(routeEntries, Entry(route.name, route))
+		if !route.bareOnly {
+			prefixedEntries = append(prefixedEntries, Entry(route.name, route))
+		}
 	}
 
 	DescribeTable("records the outcome of every client class",
@@ -753,7 +791,7 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 					"Both must authorise identically.",
 				route.name, strings.Join(mismatches, "\n"))
 		},
-		routeEntries,
+		prefixedEntries,
 	)
 
 	// Without this, editing a recorded cell and leaving changedBy empty was a
@@ -889,12 +927,23 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 		// exactly like an authorisation failure.
 		adminKey := newRSAKeyPool(1)[0]
 
-		var missing []string
+		var missing, unexpected []string
 		for _, route := range routes {
 			req := httptest.NewRequest(route.method, "/puppet-ca/v1"+route.path, strings.NewReader(""))
 			req = withClientCert(req, clientCertFromKey(adminKey, "puppet-server", caCert, caKey, false, false))
 			rec := httptest.NewRecorder()
 			scratchMux.ServeHTTP(rec, req)
+			// A bareOnly row is left out of the prefixed table on the claim that
+			// it has no prefixed form, so hold it to that: only the mux's own 404
+			// shows that nothing is registered there.
+			if route.bareOnly {
+				if rec.Code != http.StatusNotFound ||
+					!strings.Contains(rec.Body.String(), "404 page not found") {
+					unexpected = append(unexpected, fmt.Sprintf("  %s /puppet-ca/v1%s (code=%d body=%q)",
+						route.method, route.path, rec.Code, strings.TrimSpace(rec.Body.String())))
+				}
+				continue
+			}
 			// Two ways the mux reports "no such registration", and both matter.
 			// A bare 404 is ambiguous, because the handlers return one for an
 			// absent subject, which several of these routes legitimately do
@@ -925,6 +974,9 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 		Expect(missing).To(BeEmpty(),
 			"these prefixed paths returned 404, so the prefix is no longer registered "+
 				"for them:\n%s", strings.Join(missing, "\n"))
+		Expect(unexpected).To(BeEmpty(),
+			"these rows are marked bareOnly, but their prefixed form did not return the mux's own 404:\n%s",
+			strings.Join(unexpected, "\n"))
 	})
 
 	It("pins what each client class is, not merely what it is called", func() {
@@ -1197,6 +1249,8 @@ var expectedRoutes = []string{
 	"admin: reissue the CRL",
 	"admin: revoke a specific serial",
 	"admin: renew a stored certificate",
+	"public: query the CA status",
+	"public: query the status summary",
 }
 
 // rowDigest hashes what a row records. Sorted so it does not depend on map

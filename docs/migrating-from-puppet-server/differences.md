@@ -174,8 +174,30 @@ Its API commands work: `list`, `sign` (including `--ttl`), `revoke`, `clean` and
 `generate`, checked with version 3.3.0.
 
 **Do not run its offline commands on a cadir that vx-cadno is using.** `delete`,
-`prune` and `generate --ca-client` edit the directory directly and do not detect
-a running vx-cadno. Use [`vx-cadno generate
+`prune` and `generate --ca-client` edit the CA directory themselves (`migrate` moves
+it). First they ask `https://<ca_server>:<ca_port>/status/v1/simple/ca` whether
+a server is running, and [vx-cadno answers that it is](../api.md#server-status),
+so they refuse. Do not rely on that as your only safeguard:
+
+- `ca_server` and `ca_port` in the `puppet.conf` the tool reads must name this
+  vx-cadno, served over TLS. The `.deb` and `.rpm` listen on 8141, not the
+  tool's default of 8140.
+- The tool refuses only if the reply is exactly `running`. If the connection is
+  refused, or anything else answers over HTTPS, it goes ahead. That includes
+  OpenVox Server with its CA disabled, still listening on 8140, and a proxy that
+  does not pass this path on. It also includes a vx-cadno that is starting up or
+  shutting down.
+- If the connection fails in any other way, the tool stops with an error. That
+  includes vx-cadno serving plain HTTP, a certificate the tool does not trust,
+  and a timeout. `generate --ca-client --force` goes ahead regardless, and the
+  error suggests `--force`: check that vx-cadno is stopped before you use it.
+- Releases without the [server status](../api.md#server-status) endpoint,
+  v1.0.0-beta1 among them, refuse the request, which the tool also reads as
+  stopped.
+
+When the tool does go ahead, `delete` removes stored certificates without
+vx-cadno knowing. `prune` rewrites the CRL without taking vx-cadno's lock, so a
+revocation made at the same moment can be lost. Use [`vx-cadno generate
 --pp-cli-auth`](../operator-cli.md#administrator-credentials) instead.
 
 A certificate from `generate --ca-client` is missing from the inventory, so
