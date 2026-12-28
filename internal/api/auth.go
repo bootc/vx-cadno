@@ -338,6 +338,13 @@ func lookupTier(method, path string, cfg *AuthConfig) authTier {
 	case method == "GET" && strings.HasPrefix(p, "/healthz/"):
 		return tierPublic
 
+	// The simple status paths: public as in OpenVox Server's auth.conf, because
+	// `puppetserver ca` asks with no certificate whether a server is using the
+	// CA directory, and takes a refusal to mean none is. Exact matches on the
+	// unstripped path: no other name and no prefixed form is served.
+	case method == "GET" && (path == statusSimplePath || path == statusSimpleCAPath):
+		return tierPublic
+
 	// Public: no cert needed.
 	// Signed certs contain no secrets; bootstrapping nodes fetch their cert
 	// before they have a client cert, matching Puppet Server 8 behaviour.

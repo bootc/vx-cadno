@@ -365,6 +365,16 @@ Removing or replacing openvox-ca deletes some symlinks, OpenVox Server's at
 `ssl/ca` among them. Check for them before you upgrade. See
 [Packages: symlinks under /etc/puppetlabs](upgrading/packages.md#packages-symlinks-under-etcpuppetlabs).
 
+### `puppetserver ca`'s offline commands are now refused
+
+vx-cadno now answers the status request `puppetserver ca` makes before `delete`,
+`prune`, `generate --ca-client` and `migrate`, so those commands refuse while it
+runs. If a script of yours runs them against a live vx-cadno, it now fails. See
+[using `puppetserver ca` against
+vx-cadno](migrating-from-puppet-server/differences.md#using-puppetserver-ca-against-vx-cadno)
+for when the tool still goes ahead. The request needs no client certificate:
+[server status](api.md#server-status).
+
 ### Revoking by name covers every certificate the name holds
 
 `vx-cadno-ctl revoke --certname`, `vx-cadno-ctl clean` and the matching API

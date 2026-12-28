@@ -79,6 +79,8 @@ import (
 //     eight omitted are GET /ocsp/{request}, which shares its classifier arm
 //     with the POST form covered here, and seven duplicates of tierAdminOnly,
 //     a tier three rows already pin.
+//   - Two more rows cover the simple status paths, which like the health
+//     probes are registered at bare paths only and are not among the 20.
 //   - Both the bare and the /puppet-ca/v1-prefixed forms of each path, which
 //     the mux registers separately — see the prefix spec below.
 //   - Only denials emitted by the *middleware*. A handler that refuses with its
@@ -131,6 +133,9 @@ type routeCase struct {
 	name   string
 	method string
 	path   string
+	// bareOnly marks a route Routes() registers without a /puppet-ca/v1 form,
+	// so the two prefix specs leave it out.
+	bareOnly bool
 	// denied maps clientClass.name to whether the middleware rejects it.
 	denied map[string]bool
 	// fingerprint is a digest of the denied map and changedBy as last recorded.
@@ -652,6 +657,34 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 			fingerprint: "021408dd530f086f",
 			baseline:    "81880de2e07bd2a5",
 		},
+		{
+			// Public, as in OpenVox Server's auth.conf: `puppetserver ca` asks
+			// with no certificate whether the CA directory is in use.
+			name: "public: query the CA status", method: "GET", path: "/status/v1/simple/ca", bareOnly: true,
+			denied: map[string]bool{
+				"none": false, "own-ca-plain": false, "own-ca-allowlisted": false,
+				"own-ca-pp-cli-auth": false, "own-ca-admin-both": false, "own-ca-issued": false,
+				"own-ca-expired": false, "own-ca-revoked": false, "own-ca-server-eku": false,
+				"own-ca-pp-cli-auth-false": false, "untrusted-ca": false,
+				"client-ca-plain": false,
+			},
+			fingerprint: "941e67a982a8c552",
+			baseline:    "519159eccf9d9fbf",
+		},
+		{
+			// Public, as in OpenVox Server's auth.conf: `puppetserver ca` asks
+			// with no certificate whether the CA directory is in use.
+			name: "public: query the status summary", method: "GET", path: "/status/v1/simple", bareOnly: true,
+			denied: map[string]bool{
+				"none": false, "own-ca-plain": false, "own-ca-allowlisted": false,
+				"own-ca-pp-cli-auth": false, "own-ca-admin-both": false, "own-ca-issued": false,
+				"own-ca-expired": false, "own-ca-revoked": false, "own-ca-server-eku": false,
+				"own-ca-pp-cli-auth-false": false, "untrusted-ca": false,
+				"client-ca-plain": false,
+			},
+			fingerprint: "bc324052409fb327",
+			baseline:    "98b19b0203cdf54d",
+		},
 	}
 
 	// probe runs one route against one client class at pathPrefix and reports
@@ -695,8 +728,12 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 	// collected before asserting, so one route reports all of its own
 	// disagreements at once.
 	routeEntries := make([]TableEntry, 0, len(routes))
+	var prefixedEntries []TableEntry
 	for _, route := range routes {
 		routeEntries = append(routeEntries, Entry(route.name, route))
+		if !route.bareOnly {
+			prefixedEntries = append(prefixedEntries, Entry(route.name, route))
+		}
 	}
 
 	DescribeTable("records the outcome of every client class",
@@ -753,7 +790,7 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 					"Both must authorise identically.",
 				route.name, strings.Join(mismatches, "\n"))
 		},
-		routeEntries,
+		prefixedEntries,
 	)
 
 	// Without this, editing a recorded cell and leaving changedBy empty was a
@@ -891,6 +928,9 @@ var _ = Describe("Authorisation baseline", Ordered, ContinueOnFailure, func() {
 
 		var missing []string
 		for _, route := range routes {
+			if route.bareOnly {
+				continue
+			}
 			req := httptest.NewRequest(route.method, "/puppet-ca/v1"+route.path, strings.NewReader(""))
 			req = withClientCert(req, clientCertFromKey(adminKey, "puppet-server", caCert, caKey, false, false))
 			rec := httptest.NewRecorder()
@@ -1197,6 +1237,8 @@ var expectedRoutes = []string{
 	"admin: reissue the CRL",
 	"admin: revoke a specific serial",
 	"admin: renew a stored certificate",
+	"public: query the CA status",
+	"public: query the status summary",
 }
 
 // rowDigest hashes what a row records. Sorted so it does not depend on map

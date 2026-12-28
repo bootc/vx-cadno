@@ -702,13 +702,35 @@ Response body: `{"status":"ok"}` (200) or `{"status":"not_ready"}` (503). A
 readiness `503` held for `crl_chain.urls` adds
 `"reason":"waiting_for_upstream_crl_chain"`.
 
+## Server status
+
+`puppetserver ca` asks this before its offline commands edit the CA directory,
+and refuses them when the body is `running`. The paths are OpenVox Server's, are
+served at bare paths only, and require no client certificate.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/status/v1/simple/ca` | `200`, `text/plain`, body `running` with no trailing newline |
+| `GET` | `/status/v1/simple` | The same |
+
+The answer means that a vx-cadno process is serving requests, not that it is
+ready: it stays `running` while `/healthz/ready` answers `503`. Use the [health
+probes](#health-probes) for readiness.
+
+OpenVox Server's other status paths are not served. That includes
+`/status/v1/services`, where `puppetserver ca` reads a server version, and
+`/status/v1/simple/<name>` for any other service name. Where OpenVox Server
+answers `404` for an unknown name, vx-cadno does so only for an administrator
+when mTLS is on, and refuses anyone else with `403`. The recorded [OpenVox
+Server contract](#differences-from-openvox-server) does not cover these paths.
+
 ## Authorization tiers
 
 mTLS is enabled when TLS is configured by any route: `--tls-cert`/`--tls-key`, their environment equivalents, or [`serving_cert`](configuration.md#vx-cadnos-own-serving-certificate). Each endpoint then requires a minimum client certificate tier:
 
 | Tier | Required client cert | Endpoints |
 | --- | --- | --- |
-| **Public** | None | `GET /healthz/*`, `GET /certificate/{subject}`, `GET /certificate_revocation_list/ca`, `PUT /certificate_request/{subject}`, `GET /expirations`, `POST /ocsp` and `GET /ocsp/{request}` (served only with [`enable_ocsp`](configuration.md#serving-ocsp)) |
+| **Public** | None | `GET /healthz/*`, `GET /status/v1/simple`, `GET /status/v1/simple/ca`, `GET /certificate/{subject}`, `GET /certificate_revocation_list/ca`, `PUT /certificate_request/{subject}`, `GET /expirations`, `POST /ocsp` and `GET /ocsp/{request}` (served only with [`enable_ocsp`](configuration.md#serving-ocsp)) |
 | **Own client** | A cert **signed by the CA certificate**, usable for client authentication (see below) | `POST /certificate_renewal`. Restricted to certificates signed by the CA certificate (see [renewal eligibility](#renewal-eligibility)). Renewal reissues under the CA certificate's authority using that certificate's own subject, which is only safe for names assigned under the CA certificate. Both paths carry that certificate's subject and extensions forward unchanged, authorisation-arc OIDs included. The CSR path takes only a new key from the CSR (see [Certificate renewal](#certificate-renewal)) |
 | **Self or admin** | Cert CN matches path subject **and was signed by the CA certificate**, OR cert is admin | `GET /certificate_request/{subject}` |
 | **Admin** | Cert is admin (see [Admin credential resolution](#admin-credential-resolution)) | `GET /certificate_status/{subject}` (public with `--allow-public-status`), `PUT /certificate_status/{subject}`, `DELETE /certificate_status/{subject}`, `DELETE /certificate_request/{subject}`, `GET /certificate_statuses/*`, `POST /sign`, `POST /sign/all`, `POST /generate/{subject}`, `POST /renew/{subject}`, `PUT /clean`, `PUT /certificate_revocation_list/ca`, `PUT /certificate/{subject}`, `PUT /certificate_status_by_serial/{serial}` |
@@ -738,7 +760,7 @@ including where its CN grants it admin.
 
 The public tier is unaffected, because it examines no client certificate at
 all. A revoked agent can still fetch the CA certificate and the CRL, read
-`/expirations`, query OCSP where it is served, and submit a CSR to
+`/expirations` and the [server status](#server-status), query OCSP where it is served, and submit a CSR to
 `PUT /certificate_request/{subject}`.
 
 **The two forms of revocation differ in whether the subject can enrol again.**

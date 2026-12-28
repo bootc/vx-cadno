@@ -110,6 +110,7 @@ Gateway terminate TLS. Reserve it for the anonymous endpoints, where no client
 certificate is involved:
 
 - CRL distribution, OCSP and health;
+- server status (`GET /status/v1/simple` and `/status/v1/simple/ca`);
 - certificate fetch (`GET /certificate/{subject}`);
 - CSR submission (`PUT /certificate_request/{subject}`);
 - `GET /expirations`;
