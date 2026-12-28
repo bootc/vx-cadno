@@ -129,6 +129,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
 	defer cancel()
 	var out []byte
+	var signed issuance
 	err := c.Storage.WithLock(ctx, subjectLockName(subject), func() error {
 		// Read under the lock: the certificate being renewed must be the one
 		// stored when the replacement is written, or a concurrent renewal's
@@ -173,7 +174,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 		certPEM, err := func() ([]byte, error) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			certPEM, err := c.reissueLeafLocked(ctx, subject, stored, pubKey)
+			certPEM, err := c.reissueLeafLocked(ctx, subject, stored, pubKey, &signed)
 			if err != nil {
 				return nil, err
 			}
@@ -203,6 +204,7 @@ func (c *CA) RenewStored(ctx context.Context, subject string, csrPEM []byte) ([]
 		}
 		return nil
 	})
+	signed.log(subject)
 	return out, err
 }
 

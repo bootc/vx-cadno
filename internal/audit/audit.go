@@ -46,6 +46,14 @@ const (
 	// renewal, renewal ("same key" or "re-key").
 	CertificateAuthGrantIssued = "certificate.auth_grant_issued"
 
+	// CertificateRevoked is an API request to revoke or clean that took at
+	// least one certificate out of service: one record per request, however
+	// many it revoked, naming no certificate. A renewal that revokes the
+	// certificate it replaces is not one. Attributes: client (client.cn and
+	// client.domain), client_ip, request ("revoke" or "clean") and count, the
+	// number of certificates revoked.
+	CertificateRevoked = "certificate.revoked"
+
 	// SignerRequestRefused is a signing request the isolated signer refused
 	// because it asked for a signature the CA never makes. The frontend never
 	// builds one, so it means a frontend that is broken or no longer ours.

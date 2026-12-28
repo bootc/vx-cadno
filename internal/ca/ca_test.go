@@ -2086,7 +2086,7 @@ var _ = Describe("CA Clean when part of it fails", func() {
 
 		outcome, err := myCA.Clean(ctx, "doomed-node")
 		Expect(err).To(MatchError(ContainSubstring("deleting the revoked certificate")))
-		Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}), "what it did, beside the error")
+		Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 1, Deleted: true}), "what it did, beside the error")
 		Expect(store.HasCert(ctx, "doomed-node")).To(BeTrue())
 		Expect(store.HasCSR(ctx, "doomed-node")).To(BeFalse(), "the other delete is still tried")
 		Expect(revoked()).To(BeTrue())

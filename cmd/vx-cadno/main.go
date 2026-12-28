@@ -834,7 +834,8 @@ func newDestructiveOperationsCounter(reg prometheus.Registerer) func(operation s
 			"A burst of revoke means many credentials taken out of service at " +
 			"once, which can be a compromised administrator credential, an operational mistake " +
 			"or a routine clean-up of old nodes. The 'High rate of destructive operations detected' warning names a " +
-			"client that revoked many nodes through one replica in a short time. " +
+			"client that revoked many nodes through one replica in a short time, and each request to " +
+			"revoke or clean that revoked a certificate writes an event=certificate.revoked record naming its client. " +
 			"See docs/ca-key-security.md.",
 	}, []string{"operation"})
 	for _, op := range api.DestructiveOperations {

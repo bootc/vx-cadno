@@ -385,7 +385,7 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 			// SECURITY: the newest entry is not the certificate in use, so
 			// revoking only that one would leave the name with access.
 			// NIST 800-53: IA-5(2) (PKI-Based Authentication)
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 			Expect(myCA.IsRevokedSerial(ctx, old.SerialNumber)).To(BeTrue(), "the certificate in use")
 			Expect(myCA.IsRevokedSerial(ctx, undelivered)).To(BeTrue(), "the one nobody received")
 		})
@@ -660,7 +660,7 @@ var _ = Describe("An issuance that is interrupted (#921)", func() {
 		Expect(myCA.IsRevokedSerial(ctx, old.SerialNumber)).To(BeFalse())
 		Expect(myCA.IsRevokedSerial(ctx, renewed.SerialNumber)).To(BeFalse())
 
-		Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+		Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 		Expect(myCA.IsRevokedSerial(ctx, old.SerialNumber)).To(BeTrue())
 		Expect(myCA.IsRevokedSerial(ctx, renewed.SerialNumber)).To(BeTrue())
 	})

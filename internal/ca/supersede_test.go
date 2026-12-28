@@ -653,7 +653,7 @@ var _ = Describe("Delayed supersession", func() {
 				{Serial: hexSerial(predecessor.SerialNumber), Subject: "node-malformed", RevokeAt: due},
 			})
 
-			Expect(myCA.Revoke(ctx, "node-malformed")).To(BeTrue())
+			Expect(myCA.Revoke(ctx, "node-malformed")).To(Equal(2))
 			Expect(revoked(original.SerialNumber)).To(BeTrue())
 			Expect(revoked(predecessor.SerialNumber)).To(BeTrue())
 			Expect(myCA.SupersedeFailures()).To(Equal(before + 1))
@@ -686,7 +686,7 @@ var _ = Describe("Delayed supersession", func() {
 			// Revoke itself fails: it could not find the subject's certificate.
 			retired, err := failing.Revoke(ctx, "node-af")
 			Expect(err).To(HaveOccurred())
-			Expect(retired).To(BeTrue(), "it still says that it revoked the predecessor")
+			Expect(retired).To(Equal(2), "it still counts the predecessor, and the newest, found without the listing")
 
 			Expect(revoked(original.SerialNumber)).To(BeTrue(),
 				"the superseded predecessor must be retired even though the subject's other "+

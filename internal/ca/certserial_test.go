@@ -279,7 +279,11 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 			func(serials ...string) {
 				list(serials...)
 
-				Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+				count := 1
+				if slices.Contains(serials, other) {
+					count = 2
+				}
+				Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: count, Deleted: true}))
 				Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeTrue(), "the stored certificate")
 				Expect(myCA.IsRevokedSerial(ctx, otherSerial)).To(
 					Equal(slices.Contains(serials, other)), "the other, if it is on record")
@@ -306,7 +310,7 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 			Expect(err).To(MatchError(And(
 				ContainSubstring("serial ABC123 could not be verified as signed by the CA certificate"),
 				HaveSuffix("if restarting vx-cadno does not clear this, remove it from storage by hand"))))
-			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}), "the one on record")
+			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 1}), "the one on record")
 			Expect(store.GetCert(ctx, subject)).To(Equal(foreign))
 			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeFalse())
 			Expect(listed()).To(HaveLen(1))
@@ -325,7 +329,7 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 		})
 
 		It("is revoked and recorded too", func() {
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 			Expect(myCA.IsRevokedSerial(ctx, newestSerial)).To(BeTrue())
 			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeTrue())
 			Expect(store.SubjectForSerial(ctx, "ABC123")).To(Equal(subject))
@@ -334,7 +338,7 @@ var _ = Describe("A stored certificate crypto/x509 cannot parse", func() {
 		It("is passed over when the CA certificate did not sign it", func() {
 			Expect(store.SaveCert(ctx, subject, foreignCert())).To(Succeed())
 
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(1))
 			Expect(myCA.IsRevokedSerial(ctx, newestSerial)).To(BeTrue())
 			Expect(myCA.IsRevokedSerial(ctx, unparseableSerial)).To(BeFalse())
 			Expect(store.InventoryEntries(ctx)).To(HaveLen(1))

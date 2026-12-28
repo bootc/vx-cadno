@@ -255,7 +255,7 @@ var _ = Describe("OnDestructiveOperation", func() {
 	DescribeTable("counts cleaning an already revoked certificate as a clean alone",
 		func(clean func(string) bool) {
 			storeNodeCerts(ctx, myCA, "node1.test")
-			Expect(myCA.Revoke(ctx, "node1.test")).To(BeTrue(), "not through the API, so not counted")
+			Expect(myCA.Revoke(ctx, "node1.test")).To(Equal(1), "not through the API, so not counted")
 			Expect(clean("node1.test")).To(BeTrue())
 			Expect(reported).To(Equal(map[string]int{"clean": 1}))
 		},
@@ -414,11 +414,14 @@ var _ = Describe("OnDestructiveOperation", func() {
 				}
 				return nil
 			}
+			logs := captureLogs()
 			Expect(serve("PUT", "/puppet-ca/v1/clean",
 				bulkCleanBody("node1.test", "node1.test", "node1.test"))).To(Equal(http.StatusOK))
 			Expect(crlWrites).To(Equal(2))
 			Expect(csrDeletes).To(Equal(2))
 			Expect(reported).To(Equal(map[string]int{"revoke": 1, "clean": 1}))
+			Expect(logs.String()).To(MatchRegexp(`event=certificate\.revoked request=clean count=2 `),
+				"the audit event counts certificates, not nodes")
 		})
 	})
 
@@ -484,7 +487,7 @@ var _ = Describe("OnDestructiveOperation", func() {
 			names := nodeNames("node", 6)
 			storeNodeCerts(ctx, myCA, names...)
 			for _, name := range names {
-				Expect(myCA.Revoke(ctx, name)).To(BeTrue())
+				Expect(myCA.Revoke(ctx, name)).To(Equal(1))
 			}
 			logs := captureLogs()
 			Expect(serve("PUT", "/puppet-ca/v1/clean", bulkCleanBody(names...))).To(Equal(http.StatusOK))

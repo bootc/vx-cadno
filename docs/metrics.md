@@ -694,8 +694,10 @@ replica, in one bulk clean or in separate requests. The record names the client,
 as `client.cn` and `client.domain`. Alert on the counter rather than on the
 record: a missing warning does not rule a client out, because the count restarts
 a minute after it began. The counter cannot name the client itself, since a
-label per client would be unbounded. See [monitoring destructive
-operations](ca-key-security.md#monitoring-destructive-operations).
+label per client would be unbounded. Every request that adds to `revoke` also
+writes a [`certificate.revoked` audit event](configuration.md#audit-events),
+whatever the rate. Its `count` is of certificates, not nodes. See [monitoring
+destructive operations](ca-key-security.md#monitoring-destructive-operations).
 
 A failed step fails the clean, which answers `503` (a bulk clean lists the
 subject under `clean-errors`), and cleaning the subject again finishes the job.

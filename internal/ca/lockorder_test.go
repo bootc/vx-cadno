@@ -23,15 +23,20 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"os"
 	"runtime"
 	"sort"
 	"strconv"
@@ -86,9 +91,9 @@ import (
 //     passive: it records what the operations a spec calls actually do, so a
 //     `WithLock` site no spec reaches contributes no edge and could be inverted
 //     without failing anything here. The driven set is Init, Generate,
-//     SaveRequest, Sign, SignWithTTL, DeleteRequest, Renew, AutoRenew,
-//     RenewStored, Revoke, RevokeSerial, Clean, ReissueCRL, CleanupExpiredCerts,
-//     ReconcileSuperseded and ImportCA here, plus ImportCA again and
+//     GenerateWithOptions, ReconcileManagedCert, SaveRequest, Sign, SignWithTTL,
+//     DeleteRequest, Renew, AutoRenew, RenewStored, Revoke, RevokeSerial, Clean,
+//     ReissueCRL, CleanupExpiredCerts, ReconcileSuperseded and ImportCA here, plus ImportCA again and
 //     ImportCACertificate in caimportlock_test.go; it is a minority of
 //     the call sites, and the counting rule is `c.Storage.WithLock` in non-test
 //     `internal/ca` plus the sites in caImport.go that lock through a passed-in
@@ -98,8 +103,7 @@ import (
 //     merge that conflicts with nothing and fails no spec. Untouched, among
 //     others:
 //     `ImportCertificate` (importcert.go), `seedSupportingState` (init.go),
-//     GenerateWithOptions' ReplaceExisting path (generate.go), ReconcileManaged
-//     (managedcert.go), and the CRL refresh paths (RefreshCRLIfDue in crl.go,
+//     and the CRL refresh paths (RefreshCRLIfDue in crl.go,
 //     RefreshCRLChainFile in crlchainfile.go). Extending the coverage
 //     means driving the caller, not editing the table — which is the same kind
 //     of manual step renewrace_test.go needs, moved from "add an Entry" to "add
@@ -239,8 +243,8 @@ var subjectClass = lockSubjectPrefix + "<name>"
 var allowedLockNesting = map[[2]string]string{
 	{subjectClass, lockNameCRL}: "locking.md, Lock ordering: `subject:<name>` → `crl` → `c.mu`. " +
 		"Taken by Revoke, Clean, Renew, AutoRenew, RenewStored, ReconcileManaged and GenerateWithOptions " +
-		"(the last on its ReplaceExisting path only, which no spec here drives); " +
-		"renewrace_test.go pins Revoke, Clean, Renew and AutoRenew per-caller, this file's table RenewStored, " +
+		"(the last on its ReplaceExisting path only). This file's table drives them all; " +
+		"renewrace_test.go also pins Revoke, Clean, Renew and AutoRenew per-caller, " +
 		"managedcert_reconcile_test.go ReconcileManaged, generate_test.go GenerateWithOptions.",
 	{lockNameBootstrap, lockNameCRL}: "locking.md, Lock ordering: `bootstrap` → `crl`. " +
 		"ImportCACertificate and ImportCAWithOptions hold bootstrap across importCAMaterial's " +
@@ -459,6 +463,44 @@ func (u *observedUnlocker) Unlock() error {
 	return u.Unlocker.Unlock()
 }
 
+// signedRecordProbe counts "Certificate signed" records, and notes what the
+// writing goroutine held as each was written.
+type signedRecordProbe struct {
+	obs       *lockOrderObserver
+	cmu       *sync.RWMutex
+	written   int
+	underLock []string
+}
+
+// Write takes one record: slog's handlers make one call for each.
+func (p *signedRecordProbe) Write(record []byte) (int, error) {
+	if !strings.Contains(string(record), `msg="Certificate signed"`) {
+		return len(record), nil
+	}
+	p.written++
+	p.obs.mu.Lock()
+	p.underLock = append(p.underLock, p.obs.held[goID()]...)
+	p.obs.mu.Unlock()
+	// TryLock, so that a held c.mu is reported rather than deadlocked on.
+	if p.cmu.TryLock() {
+		p.cmu.Unlock()
+	} else {
+		p.underLock = append(p.underLock, "c.mu")
+	}
+	return len(record), nil
+}
+
+func managedEntry(s *memStore) ManagedCert {
+	return ManagedCert{
+		Spec: CertSpec{
+			Subject: "managed.test", DNSNames: []string{"managed.test"},
+			TTL: 90 * 24 * time.Hour, RenewBefore: 30 * 24 * time.Hour,
+		},
+		Load: s.load,
+		Save: s.save,
+	}
+}
+
 var _ = Describe("The tier-1 lock ordering graph", func() {
 	var (
 		ctx      context.Context
@@ -546,8 +588,8 @@ var _ = Describe("The tier-1 lock ordering graph", func() {
 	// The mutations locking/tiers.md assigns locks to and this does not drive are
 	// listed in the file's header comment, under "The paths these specs drive":
 	// each needs a fixture of its own (a certificate from outside the
-	// inventory, a CA certificate to rotate in, a managed-certificate
-	// configuration, a CRL chain file) and is left to the specs beside it.
+	// inventory, a CA certificate to rotate in, a CRL chain file) and is left
+	// to the specs beside it.
 	pendingCSR := func() []byte {
 		GinkgoHelper()
 		p, err := csrFor("node2.test")
@@ -586,6 +628,19 @@ var _ = Describe("The tier-1 lock ordering graph", func() {
 			_, err := myCA.Generate(ctx, "node3.test", nil)
 			return err
 		}, map[string]int{subjectClass: 1}),
+		Entry("GenerateWithOptions, replacing a certificate", func() {}, func() error {
+			_, err := myCA.GenerateWithOptions(ctx, "node1.test", GenerateOptions{ReplaceExisting: true})
+			return err
+		}, map[string]int{subjectClass: 1, lockNameCRL: 1}),
+		Entry("ReconcileManagedCert, issuing", func() {}, func() error {
+			_, err := myCA.ReconcileManagedCert(ctx, managedEntry(&memStore{}))
+			return err
+		}, map[string]int{subjectClass: 1}),
+		Entry("ReconcileManagedCert, rolling back", func() {}, func() error {
+			_, err := myCA.ReconcileManagedCert(ctx, managedEntry(&memStore{saveErr: errors.New("store down")}))
+			Expect(err).To(MatchError(ContainSubstring("store down")))
+			return nil
+		}, map[string]int{subjectClass: 1, lockNameCRL: 1}),
 		Entry("Revoke", func() {}, func() error { _, err := myCA.Revoke(ctx, "node1.test"); return err },
 			map[string]int{subjectClass: 1, lockNameCRL: 1}),
 		Entry("Clean", func() {}, func() error { _, err := myCA.Clean(ctx, "node1.test"); return err },
@@ -633,6 +688,129 @@ var _ = Describe("The tier-1 lock ordering graph", func() {
 			_, err := myCA.ReconcileSuperseded(ctx)
 			return err
 		}, map[string]int{lockNameCRL: 1}),
+	)
+
+	// A log destination that blocks would otherwise extend every other
+	// replica's wait for the lock (#492), on every issuance. So the record of
+	// an issuance is written once the subject lock and c.mu are released.
+	DescribeTable("writes \"Certificate signed\" once per issuance, with no lock held",
+		func(setup func(), op func() error, want int) {
+			setup()
+			probe := &signedRecordProbe{obs: obs, cmu: &myCA.mu}
+			orig := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(probe, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			DeferCleanup(func() { slog.SetDefault(orig) })
+
+			Expect(op()).To(Succeed())
+
+			Expect(probe.written).To(Equal(want))
+			Expect(probe.underLock).To(BeEmpty())
+		},
+		Entry("Sign", func() {
+			Expect(store.SaveCSR(ctx, "node2.test", pendingCSR())).To(Succeed())
+		}, func() error {
+			_, err := myCA.Sign(ctx, "node2.test")
+			return err
+		}, 1),
+		Entry("SignWithTTL", func() {
+			Expect(store.SaveCSR(ctx, "node2.test", pendingCSR())).To(Succeed())
+		}, func() error {
+			_, err := myCA.SignWithTTL(ctx, "node2.test", time.Hour)
+			return err
+		}, 1),
+		Entry("SignMultiple", func() {
+			Expect(store.SaveCSR(ctx, "node2.test", pendingCSR())).To(Succeed())
+		}, func() error {
+			myCA.SignMultiple(ctx, []string{"node2.test", "absent.test"})
+			return nil
+		}, 1),
+		Entry("autosign", func() {
+			myCA.AutosignConfig = AutosignConfig{Mode: "true"}
+		}, func() error {
+			_, err := myCA.SaveRequest(ctx, "node2.test", pendingCSR())
+			return err
+		}, 1),
+		Entry("Renew", func() {}, func() error {
+			_, err := myCA.Renew(ctx, "node1.test", csrPEM, ownCrt)
+			return err
+		}, 1),
+		Entry("AutoRenew", func() {}, func() error {
+			_, err := myCA.AutoRenew(ctx, ownCrt)
+			return err
+		}, 1),
+		Entry("RenewStored", func() {}, func() error {
+			_, err := myCA.RenewStored(ctx, "node1.test", nil)
+			return err
+		}, 1),
+		Entry("Generate", func() {}, func() error {
+			_, err := myCA.Generate(ctx, "node2.test", nil)
+			return err
+		}, 1),
+		Entry("Generate replacing a certificate", func() {}, func() error {
+			_, err := myCA.GenerateWithOptions(ctx, "node1.test", GenerateOptions{ReplaceExisting: true})
+			return err
+		}, 1),
+		// The key is saved first, so nothing is signed.
+		Entry("Generate that could not save its key", func() {
+			Expect(os.RemoveAll(storeDir + "/private")).To(Succeed())
+			Expect(os.WriteFile(storeDir+"/private", nil, 0o600)).To(Succeed())
+		}, func() error {
+			_, err := myCA.GenerateWithOptions(ctx, "node2.test", GenerateOptions{RetainPrivateKeyInStorage: true})
+			Expect(err).To(HaveOccurred())
+			return nil
+		}, 0),
+		Entry("a managed certificate", func() {}, func() error {
+			_, err := myCA.ReconcileManagedCert(ctx, managedEntry(&memStore{}))
+			return err
+		}, 1),
+		Entry("a managed certificate its store refuses", func() {}, func() error {
+			_, err := myCA.ReconcileManagedCert(ctx, managedEntry(&memStore{saveErr: errors.New("store down")}))
+			Expect(err).To(HaveOccurred())
+			return nil
+		}, 1),
+		Entry("a refused signature", func() {}, func() error {
+			_, err := myCA.Sign(ctx, "absent.test")
+			Expect(err).To(HaveOccurred())
+			return nil
+		}, 0),
+	)
+
+	// docs/backup-and-restore.md has an operator look certificates up by these.
+	// A renewal has its predecessor's serial and dates to hand as well.
+	DescribeTable("names the certificate it issued in \"Certificate signed\"",
+		func(subject string, issue func() ([]byte, error)) {
+			Expect(store.SaveCSR(ctx, "node2.test", pendingCSR())).To(Succeed())
+			var logs bytes.Buffer
+			orig := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			DeferCleanup(func() { slog.SetDefault(orig) })
+
+			certPEM, err := issue()
+			Expect(err).NotTo(HaveOccurred())
+
+			block, _ := pem.Decode(certPEM)
+			Expect(block).NotTo(BeNil())
+			issued, err := x509.ParseCertificate(block.Bytes)
+			Expect(err).NotTo(HaveOccurred())
+			var signed []map[string]any
+			for line := range strings.Lines(logs.String()) {
+				var record map[string]any
+				Expect(json.Unmarshal([]byte(line), &record)).To(Succeed())
+				if record["msg"] == "Certificate signed" {
+					signed = append(signed, record)
+				}
+			}
+			Expect(signed).To(ConsistOf(SatisfyAll(
+				HaveKeyWithValue("subject", subject),
+				HaveKeyWithValue("serial", serialHexStr(issued.SerialNumber)),
+				HaveKeyWithValue("not_before", issued.NotBefore.Format(time.RFC3339)),
+				HaveKeyWithValue("not_after", issued.NotAfter.Format(time.RFC3339)),
+			)))
+		},
+		Entry("Sign", "node2.test", func() ([]byte, error) { return myCA.Sign(ctx, "node2.test") }),
+		Entry("Renew", "node1.test", func() ([]byte, error) { return myCA.Renew(ctx, "node1.test", csrPEM, ownCrt) }),
+		Entry("AutoRenew", "node1.test", func() ([]byte, error) { return myCA.AutoRenew(ctx, ownCrt) }),
+		Entry("RenewStored", "node1.test", func() ([]byte, error) { return myCA.RenewStored(ctx, "node1.test", nil) }),
 	)
 
 	It("takes bootstrap and crl, once each, to import a CA", func() {
@@ -710,6 +888,16 @@ var _ = Describe("The tier-1 lock ordering graph", func() {
 		Entry("RenewStored, over the same key", func() error {
 			_, err := myCA.RenewStored(context.Background(), "node1.test", nil)
 			return err
+		}),
+		Entry("GenerateWithOptions, replacing a certificate", func() error {
+			_, err := myCA.GenerateWithOptions(context.Background(), "node1.test", GenerateOptions{ReplaceExisting: true})
+			return err
+		}),
+		// The certificate its store refuses is revoked, which is what takes crl.
+		Entry("ReconcileManagedCert, rolling back", func() error {
+			_, err := myCA.ReconcileManagedCert(context.Background(), managedEntry(&memStore{saveErr: errors.New("store down")}))
+			Expect(err).To(MatchError(ContainSubstring("store down")))
+			return nil
 		}),
 	)
 

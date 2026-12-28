@@ -178,12 +178,12 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		},
 		Entry("through Revoke", func() error {
 			revoked, err := myCA.Revoke(ctx, subject)
-			Expect(revoked).To(BeTrue())
+			Expect(revoked).To(Equal(3))
 			return err
 		}),
 		Entry("through Clean", func() error {
 			outcome, err := myCA.Clean(ctx, subject)
-			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 3, Deleted: true}))
 			return err
 		}),
 	)
@@ -206,7 +206,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			Expect(store.DeleteCert(ctx, subject)).To(Succeed())
 			request()
 
-			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: true, Deleted: true}))
+			Expect(myCA.Clean(ctx, subject)).To(Equal(ca.CleanOutcome{Revoked: 1, Deleted: true}))
 			serials, _ := onCRL()
 			Expect(serials).To(ConsistOf(hex(older), hex(newer)))
 			Expect(loggedRevocations()).To(ConsistOf(hex(older)))
@@ -249,7 +249,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			Expect(myCA.Clean(ctx, subject)).Error().To(MatchError(ca.ErrNotFound))
 			serials, _ := onCRL()
 			Expect(serials).To(BeEmpty())
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue(), "a revocation by name still can")
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(1), "a revocation by name still can")
 			serials, _ = onCRL()
 			Expect(serials).To(ConsistOf(hex(cert)))
 		})
@@ -260,13 +260,13 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		newer := renew(older)
 		Expect(myCA.RevokeSerial(ctx, hex(newer), true)).To(BeTrue())
 
-		Expect(myCA.Revoke(ctx, subject)).To(BeTrue(), "it revoked something")
+		Expect(myCA.Revoke(ctx, subject)).To(Equal(1), "it revoked something")
 		serials, number := onCRL()
 		Expect(serials).To(ConsistOf(hex(older), hex(newer)))
 		Expect(loggedRevocations()).To(ConsistOf(hex(older)), "only the one it revoked")
 
 		// Repeating it changes nothing, and signs nothing.
-		Expect(myCA.Revoke(ctx, subject)).To(BeFalse())
+		Expect(myCA.Revoke(ctx, subject)).To(BeZero())
 		_, after := onCRL()
 		Expect(after).To(Equal(number))
 	})
@@ -277,7 +277,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		list("A2", subject, tomorrow)
 		list("A3", subject, yesterday)
 		list("A4", subject, yesterday)
-		Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+		Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 		serials, _ := onCRL()
 		Expect(serials).To(ConsistOf("A2", "A4"))
 	})
@@ -285,7 +285,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 	It("counts an entry whose expiry it cannot read as unexpired", func() {
 		Expect(store.AppendInventory(ctx, "B1 2024-01-01T00:00:00UTC whenever /"+subject)).To(Succeed())
 		list("B2", subject, time.Now().Add(time.Hour))
-		Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+		Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 		serials, _ := onCRL()
 		Expect(serials).To(ConsistOf("B1", "B2"))
 	})
@@ -294,7 +294,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		Expect(store.AppendInventory(ctx, "NOTHEX 2024-01-01T00:00:00UTC 2099-01-01T00:00:00UTC /"+subject)).
 			To(Succeed())
 		cert := generate(myCA, subject)
-		Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+		Expect(myCA.Revoke(ctx, subject)).To(Equal(1))
 		serials, _ := onCRL()
 		Expect(serials).To(ConsistOf(hex(cert)))
 		Expect(logs.String()).To(MatchRegexp(`level=WARN .*NOTHEX`))
@@ -306,7 +306,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			To(Succeed())
 		revoked, err := myCA.Revoke(ctx, subject)
 		Expect(err).To(MatchError(ContainSubstring(`malformed serial "NOTHEX"`)))
-		Expect(revoked).To(BeTrue())
+		Expect(revoked).To(Equal(1))
 		Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 1))
 		serials, _ := onCRL()
 		Expect(serials).To(ConsistOf(hex(cert)))
@@ -318,7 +318,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		backend.failPut = storage.KeyCRL
 		revoked, err := myCA.Revoke(ctx, subject)
 		Expect(err).To(MatchError(And(ContainSubstring(hex(older)), ContainSubstring(hex(newer)))))
-		Expect(revoked).To(BeFalse())
+		Expect(revoked).To(BeZero())
 		Expect(loggedRevocations()).To(BeEmpty())
 		Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 1))
 		serials, _ := onCRL()
@@ -354,7 +354,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			Expect(err).NotTo(HaveOccurred())
 			putStored(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: stored.Raw}))
 
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 			serials, _ := onCRL()
 			Expect(serials).To(ConsistOf(hex(listed), hex(stored)))
 			Expect(store.SubjectForSerial(ctx, hex(stored))).To(Equal(subject))
@@ -383,7 +383,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			backend.failGet = storage.CertKey(subject)
 			revoked, err := myCA.Revoke(ctx, subject)
 			Expect(err).To(MatchError(ContainSubstring("the certificate stored for " + subject + " could not be read")))
-			Expect(revoked).To(BeTrue())
+			Expect(revoked).To(Equal(1))
 			serials, _ := onCRL()
 			Expect(serials).To(ConsistOf(hex(listed)))
 		})
@@ -409,7 +409,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		DescribeTable("revokes those listed, and says why it passed the stored one over",
 			func(arm func(), because string) {
 				arm()
-				Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+				Expect(myCA.Revoke(ctx, subject)).To(Equal(1))
 				Expect(logs.String()).To(MatchRegexp(`level=WARN .*` + because))
 				serials, _ := onCRL()
 				Expect(serials).To(ConsistOf(hex(listed)))
@@ -440,13 +440,13 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		It("still revokes the newest, and fails", func() {
 			revoked, err := myCA.Revoke(ctx, subject)
 			Expect(err).To(MatchError(ContainSubstring("listing the certificates for subject " + subject)))
-			Expect(revoked).To(BeTrue())
+			Expect(revoked).To(Equal(1))
 			Expect(myCA.CRLUpdateFailures()).To(BeNumerically("==", 1))
 			serials, _ := onCRL()
 			Expect(serials).To(ConsistOf(hex(newer)))
 
 			sql.fail = false
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue(), "repeating it finishes the job")
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(1), "repeating it finishes the job")
 			serials, _ = onCRL()
 			Expect(serials).To(ConsistOf(hex(older), hex(newer)))
 		})
@@ -478,7 +478,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 			outcome, err := myCA.Clean(ctx, subject)
 			Expect(err).To(MatchError(ContainSubstring("listing the certificates for subject " + subject)))
 			Expect(myCA.CleanFailures()).To(HaveKeyWithValue(ca.CleanStepRevoke, BeEquivalentTo(1)))
-			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}))
+			Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 1}))
 			Expect(store.HasCert(ctx, subject)).To(BeTrue())
 		})
 	})
@@ -513,7 +513,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 		It("does not put the stored certificate on the CRL without an entry", func() {
 			list(hex(cert), subject, yesterday)
 			list("C2", subject, time.Now().Add(time.Hour))
-			Expect(myCA.Revoke(ctx, subject)).To(BeTrue())
+			Expect(myCA.Revoke(ctx, subject)).To(Equal(2))
 			serials, _ := onCRL()
 			Expect(serials).To(ContainElement("C2"))
 			for _, serial := range serials {
@@ -530,7 +530,7 @@ var _ = Describe("Revoking a subject that holds several certificates", func() {
 
 		outcome, err := myCA.Clean(ctx, subject)
 		Expect(err).To(MatchError(storage.ErrInventoryTampered))
-		Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: true}))
+		Expect(outcome).To(Equal(ca.CleanOutcome{Revoked: 1}))
 		Expect(os.ReadFile(inventory)).To(BeEmpty())
 		Expect(store.HasCert(ctx, subject)).To(BeTrue())
 		serials, _ := onCRL()

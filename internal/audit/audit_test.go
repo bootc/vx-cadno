@@ -39,8 +39,9 @@ import (
 // at the table in docs/configuration.md#audit-events as the list. These hold
 // the places that name the set to one another: the constants audit.go
 // declares, the table, and every call that emits one. That each emission site
-// carries its event is pinned beside the site: internal/ca's renewal specs,
-// cmd/vx-cadno's generate specs and internal/signer's refusal spec.
+// carries its event is pinned beside the site: internal/api's operator log
+// specs, internal/ca's renewal specs, cmd/vx-cadno's generate specs and
+// internal/signer's refusal spec.
 var _ = Describe("the audit event set", func() {
 	// event is one declared event constant: its identifier and its value.
 	type event struct{ name, value string }
@@ -115,7 +116,9 @@ var _ = Describe("the audit event set", func() {
 	It("keeps the values releasing/versioning.md's coverage was given", func() {
 		// Literals, so a rename of a constant's value fails here as well as
 		// at the emission sites.
-		Expect(values(declared())).To(Equal([]string{"certificate.auth_grant_issued", "signer.request_refused"}))
+		Expect(values(declared())).To(Equal([]string{
+			"certificate.auth_grant_issued", "certificate.revoked", "signer.request_refused",
+		}))
 		Expect(audit.Key).To(Equal("event"))
 	})
 

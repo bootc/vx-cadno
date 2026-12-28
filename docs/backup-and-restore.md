@@ -599,9 +599,11 @@ signed after the backup. Import it first, as below.
 
 ### Signed or renewed since the backup
 
-vx-cadno logs signatures at debug level only, so the usual log does not list them.
-Compare the nodes you have with `list --all`. For a node that is in the list,
-compare serial numbers to see whether it has renewed.
+vx-cadno logs each one as `Certificate signed`, with its `subject` and `serial`,
+so search any log you kept from after the backup. Earlier versions, v1.0.0-beta1
+included, logged signatures at debug level only, so their usual logs do not list
+them. Without a complete log, compare the nodes you have with `list --all`. For a
+node that is in the list, compare serial numbers to see whether it has renewed.
 
 Copy the certificate from the node, where it is
 `/etc/puppetlabs/puppet/ssl/certs/<certname>.pem`, and import it:

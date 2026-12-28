@@ -3860,6 +3860,59 @@ Output that does not go through the logger carries no `role`:
 - Records from the offline `csr` and `import-ca-cert`, which install no logger
   and write to stderr through Go's default logger.
 
+### Records of issuance and changes
+
+These are written at the default verbosity. `client_ip` is the address of the
+TCP peer, so behind a proxy or load balancer it is the proxy's. `client` is the
+certificate that made the request, as `client.cn` and `client.domain` (see
+[monitoring destructive operations](ca-key-security.md#monitoring-destructive-operations)).
+`client.cn` is empty when the request came without one, as a new node's CSR does.
+
+| Message | Written when | Attributes besides `role` |
+| --- | --- | --- |
+| `PUT certificate_request` | a CSR arrives, before it is judged, so a refused one is here too. Not written for a request the rate limiter or certname validation turned away | `subject`, `client`, `client_ip` |
+| `Certificate signed` | any certificate is issued, however it was asked for | `subject`, `serial`, `not_before`, `not_after` |
+| `Client signed certificate` | an operator signed one request | `subject`, `client`, `client_ip` |
+| `Client signed certificates` | a bulk sign signed at least one | `signed_count`, `failed`, `no_csr`, `client`, `client_ip` |
+| `Client generated certificate` | the API generated a key and certificate | `subject`, `client`, `client_ip` |
+| `Certificate renewed by operator` | an operator renewed a certificate | `subject`, `rekey`, `client`, `client_ip` |
+| `Client imported certificate` | an import added a certificate that was not already stored | `subject`, `serial`, `client`, `client_ip` |
+| `Client deleted certificate request` | a pending request was rejected | `subject`, `client`, `client_ip` |
+| `Client cleaned certificate` | a clean of one node deleted without revoking: a pending request, or an already revoked certificate | `subject`, `client`, `client_ip` |
+| `Client cleaned certificates` | a bulk clean deleted some nodes without revoking anything of theirs, one record for every 32 of them | `deleted` (the names), `deleted_count` (how many this record names), `client`, `client_ip` |
+| `Certificate revoked` | a request to revoke or clean a node revoked a certificate, one record for each | `subject`, `serial` |
+| `Certificate revoked by serial` | a revocation by serial succeeded, even if that serial was already revoked | `serial`, `subject`, `force` |
+| `Forced revocation by serial` | a revocation by serial sent with `force` succeeded, even if that serial was already revoked | `serial`, `client`, `client_ip` |
+| `Revoked a certificate to make room for its replacement` | an offline `vx-cadno generate --force` revoked the certificate it replaces, or found it already revoked. It writes no `Certificate revoked` record and no audit event | `subject`, `serial` |
+| `Client reissued CRL` | the CRL was re-signed on request | `client`, `client_ip` |
+
+A request that changed nothing writes none of the records that begin `Client`.
+The client behind a revocation is in the [audit event](#audit-events) of the
+request, which the two `Certificate revoked` records do not name. No attribute
+links the two, so times and counts show which client revoked which certificate
+only if no other revocation overlapped on that replica. The exception is a forced
+revocation by serial, whose own record names both the serial and the client.
+
+These requests are also attributed when they are refused or fail:
+
+- A revocation by serial writes the warning `RevokeSerial failed`, with `serial`,
+  `force`, `error`, `client` and `client_ip`.
+- A revocation by name writes the warning `Revoke failed`, with `subject`,
+  `error`, `client` and `client_ip`. It may have revoked some of the node's
+  certificates first, and then the audit event is written as well.
+- A generate that failed on the server's side writes the error `Generate failed`,
+  with `subject`, `error`, `client` and `client_ip`. The certificate may already
+  have been signed and recorded in the inventory. If it then could not be stored,
+  there is no `Certificate signed` record, and `error` names its serial.
+
+A renewal that retires the certificate it replaces writes no audit event. When
+the revocation is delayed, as it is by default, `Revoked superseded certificate`
+records it with its `subject` and `serial`. With
+`superseded_cert_revoke_after_sec: 0` the renewal revokes at once, and nothing
+records that at the default verbosity.
+
+These are ordinary records: their message text may change in any release.
+
 ### Audit events
 
 A few records are **audit records**: each marks an event worth a record every
@@ -3874,6 +3927,7 @@ log record, whatever it says.
 | `event` | Written by (`role`) | Attributes | What happened |
 | --- | --- | --- | --- |
 | `certificate.auth_grant_issued` | `generate`, `frontend`, `single-process` | `subject`; `grant`, such as `pp_cli_auth=true`; and on a renewal, `renewal`: `same key` or `re-key` | A certificate was issued carrying a Puppet authorisation extension: a vx-cadno administrator credential minted by [`vx-cadno generate --pp-cli-auth`](operator-cli.md#administrator-credentials), or one a renewal carried forward. One record per grant. It is also written when the certificate was signed and recorded in the inventory but could not be stored. The command or request then fails, nobody receives the certificate, and the error, in the command's output or in the log, names its serial, which can be revoked |
+| `certificate.revoked` | `frontend`, `single-process` | `client` (`client.cn` and `client.domain`); `client_ip`; `request`: `revoke` or `clean`; and `count` | An API request to revoke or clean took at least one certificate out of service. One record per request. A renewal that revokes the certificate it replaces writes none. `count` is how many certificates the request revoked, and can be non-zero for a request that then failed. The [`revoke` counter](metrics.md#revocation-and-cleaning) counts nodes, so it rises by less when a node held several. `request` is what the client asked for, so a clean that revoked is `clean` here and `operation="revoke"` in that counter. It names no certificate: the [`Certificate revoked` or `Certificate revoked by serial` records](#records-of-issuance-and-changes) do, but nothing links them to this one: they can be matched with certainty only if no other revocation overlapped on that replica |
 | `signer.request_refused` | `signer` | `error` | The isolated signer refused to sign a request for a signature vx-cadno never makes. The frontend never builds one, so it means a frontend that is broken or no longer ours: see [process isolation](ca-key-security.md#process-isolation) |
 
 ```text
@@ -3885,7 +3939,9 @@ time=2026-11-17T10:00:00.000Z level=WARN msg="Issued certificate carrying a Pupp
 ```
 
 Alert on these records directly, for example with a Loki
-`| logfmt | event="signer.request_refused"`. Neither has a metric, by design. `vx-cadno
+`| logfmt | event="signer.request_refused"`. The first and last have no metric,
+by design; revocations are counted by
+[`vx_cadno_destructive_operations_total`](metrics.md#revocation-and-cleaning). `vx-cadno
 generate` runs offline with no `/metrics`. The signer has no listener and is the
 process that judges the frontend, so the frontend cannot be trusted to count its
 refusals. Every other condition the documentation tells you to watch for has a
