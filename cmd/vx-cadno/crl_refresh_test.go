@@ -188,3 +188,68 @@ var _ = Describe("runCRLRefresher", func() {
 			"runCRLRefresher did not return after context cancellation")
 	})
 })
+
+// The refresh window the server hands its CRL refresh job. docs/upgrading.md
+// describes both outcomes for a CRL signed under the former 30-day default
+// (#930).
+var _ = Describe("the CRL refresh job's window", func() {
+	var (
+		c     *ca.CA
+		store *storage.StorageService
+	)
+
+	BeforeEach(func() {
+		c, store = newRefresherTestCA()
+		c.CRLValidityDays = 30
+		Expect(c.ReissueCRL(context.Background())).To(Succeed())
+		c.CRLValidityDays = 0
+	})
+
+	// runStartupCheck starts the job cfg configures and stops it once its
+	// startup check has reported either outcome.
+	runStartupCheck := func(cfg *serverConfig) {
+		GinkgoHelper()
+		var run func(context.Context)
+		for _, job := range backgroundJobs(cfg, c) {
+			if job.name == jobCRLRefresh {
+				run = job.run
+			}
+		}
+		Expect(run).NotTo(BeNil(), "no CRL refresh job")
+
+		var buf syncBuffer
+		orig := slog.Default()
+		DeferCleanup(func() { slog.SetDefault(orig) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			run(ctx)
+		}()
+		DeferCleanup(func() {
+			cancel()
+			Eventually(done).Should(BeClosed())
+		})
+		Eventually(buf.String).WithTimeout(10 * time.Second).Should(Or(
+			ContainSubstring("CRL refreshed (validity window renewed)"),
+			ContainSubstring("CRL refresh check: still current, no action")))
+	}
+
+	It("re-signs a 30-day CRL for 5 years at startup by default", func() {
+		start := storedCRLNumber(store)
+		runStartupCheck(&serverConfig{})
+		Expect(storedCRLNumber(store)).To(Equal(start + 1))
+		snap, ok := c.CRLSnapshot()
+		Expect(ok).To(BeTrue(), "no cached CRL")
+		Expect(snap.NextUpdate).To(
+			BeTemporally("~", time.Now().Add(5*365*24*time.Hour), time.Minute))
+	})
+
+	It("leaves a 30-day CRL alone when crl_refresh_before_sec is shorter than its life", func() {
+		start := storedCRLNumber(store)
+		runStartupCheck(&serverConfig{CRLRefreshBeforeSec: 86400})
+		Expect(storedCRLNumber(store)).To(Equal(start))
+	})
+})

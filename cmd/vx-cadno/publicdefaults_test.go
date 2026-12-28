@@ -128,7 +128,7 @@ var _ = Describe("the covered defaults, as literals", func() {
 			Expect(actual()).To(Equal(want), what+breaking)
 		},
 		Entry("crl_validity_days", "crl_validity_days",
-			func() time.Duration { return configuredCA().CRLValidityDuration() }, 30*24*time.Hour),
+			func() time.Duration { return configuredCA().CRLValidityDuration() }, 5*365*24*time.Hour),
 		Entry("the OCSP response lifetime", "the OCSP response lifetime (ca.OCSPValidity)",
 			func() time.Duration { return ca.OCSPValidity }, 4*time.Hour),
 		Entry("superseded_cert_revoke_after_sec", "superseded_cert_revoke_after_sec",

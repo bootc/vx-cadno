@@ -136,7 +136,7 @@
             // nothing else reports: readiness does not consult the signer, a
             // stalled signature fails only after two minutes and no alert
             // reads that failure, and the CRL refresh signs only when the CRL
-            // is due, about every 20 days at the defaults. A signer that
+            // is due, about every 40 months at the defaults. A signer that
             // exits takes the frontend with it, which is the launcher's to
             // report, not this rule's.
             //
@@ -843,7 +843,7 @@
             alert: 'VxCadnoKubernetesExportFailing',
             // The most recent apply attempt for a target failed. Exports are
             // event-driven (startup, CRL updates, and a retry after a failed
-            // cycle) and can be days apart on a quiet CA, so this compares
+            // cycle) and can be months apart on a quiet CA, so this compares
             // last-error/last-success timestamps — a state that persists until
             // a retry succeeds — rather than a rate window, which would
             // silently resolve between attempts. The 'unless' arm catches a
@@ -979,7 +979,7 @@
             // difference is the point.
             //
             // The Kubernetes export is event-driven, so its attempts can be
-            // weeks apart and only a last_error > last_success comparison
+            // months apart and only a last_error > last_success comparison
             // survives the gaps. The file export syncs on a fixed interval
             // (60s by default, 300s at most) and stamps last_success on every
             // sync that finds the file current, written or not. So the age of

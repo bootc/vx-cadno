@@ -156,7 +156,7 @@ A start that wedges holds whatever started it until one of those bounds fires, a
 Once serving, the status summarises the listener, the CA certificate and the CRL:
 
 ```text
-Status: "Serving HTTPS on 0.0.0.0:8140 | CA \"Puppet CA: puppet.example.com\" expires in 1824d | CRL #7 (3 revoked) expires in 29d"
+Status: "Serving HTTPS on 0.0.0.0:8140 | CA \"Puppet CA: puppet.example.com\" expires in 1824d | CRL #7 (3 revoked) expires in 1824d"
 ```
 
 It is refreshed on a timer, so the countdowns stay true. An elapsed deadline is spelled in capitals, so an expired CA certificate or a lapsed CRL is visible at a glance:

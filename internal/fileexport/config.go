@@ -39,7 +39,7 @@
 //
 // A file that cannot be written is left exactly as it was. Removing it would
 // make the consumer fail closed at once rather than when the old CRL expires,
-// which on the default 30-day validity is days away. The
+// which on the default validity is at least about 20 months away. The
 // last_success_timestamp_seconds gauge, stamped every time a target is
 // confirmed current, is what VxCadnoFileExportStale alerts on.
 package fileexport

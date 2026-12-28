@@ -28,7 +28,7 @@ import (
 
 // k8sExportRetryInterval is how long a failed export cycle waits before it is
 // retried. Exports are otherwise driven only by startup and CRL updates, which
-// on a low-churn CA can be weeks apart, so without a retry a single transient
+// on a low-churn CA can be months apart, so without a retry a single transient
 // storage or API-server error leaves every target holding a stale CA
 // certificate or CRL until the CRL next changes.
 //
@@ -83,7 +83,7 @@ func startK8sExport(g *goroutineGroup, c *ca.CA, cfg k8sexport.Config, m *k8sexp
 //
 // A cycle in which any target failed is retried after retryInterval, and keeps
 // being retried until one succeeds completely. The CRL-update signal alone is
-// not enough: it can be weeks away on a quiet CA, which would leave a target
+// not enough: it can be months away on a quiet CA, which would leave a target
 // stale for that long after a momentary failure.
 //
 // It runs in the frontend process, reading the cert/CRL through the storage

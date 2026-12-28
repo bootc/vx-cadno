@@ -1019,7 +1019,7 @@ gauge; cardinality is bounded by the configuration.
 | `vx_cadno_k8s_export_last_error_timestamp_seconds` | `kind`, `namespace`, `name` | Time of the last failed apply for each target. |
 
 > Exports are event-driven (startup, CRL updates, and a retry a couple of
-> minutes after a failed cycle) and can be days apart on a quiet deployment.
+> minutes after a failed cycle) and can be months apart on a quiet deployment.
 > Alert by comparing `last_error` against `last_success` (the mixin's
 > `VxCadnoKubernetesExportFailing` does this) rather than with rate windows or
 > staleness thresholds, which misbehave between sparse attempts.
@@ -1223,10 +1223,17 @@ the CRL refresh job takes the CRL lock and reads the stored CRL on every replica
 on every pass (`crl_refresh_interval_sec`, hourly by default). So a CRL that
 cannot be read, or whose lock cannot be taken, counts at least once an hour.
 
-The job signs and writes only when the CRL is due for re-signing (a third of its
-validity, about every 20 days at the defaults). So a CRL that reads but cannot be
-signed or written (a full disk, a signer that is down) counts only when vx-cadno
-tries to amend it. With `disable_crl_refresh` set there is no CRL refresh pass.
+The job signs and writes only when the CRL is due for re-signing: when a third of
+its validity remains, which is about every 40 months at the default
+`crl_validity_days`, and every 20 days at 30. Until then, a CRL that reads but
+cannot be signed or written (a full disk, a signer that is down) counts only when
+vx-cadno tries to amend it. Once it is due, every pass counts, so at either of those
+lifetimes `VxCadnoCRLUpdateFailing` fires long before `VxCadnoCRLExpiringSoon`, which
+waits until 3 days are left. With a `crl_validity_days` of 9 or less, or a
+`crl_refresh_before_sec` of 3 days or less, the CRL is not due until then, and
+`VxCadnoCRLExpiringSoon` can fire on a healthy deployment. Lower
+`crlExpiryWarningSeconds` so that the refresh comes first.
+With `disable_crl_refresh` set there is no CRL refresh pass.
 Unless `crl_chain.file` or `crl_chain.urls` is configured, whose jobs also take
 the lock and read the stored CRL on each pass, every CRL fault then counts only
 on an amendment, and a quiet deployment can go unreported until something is

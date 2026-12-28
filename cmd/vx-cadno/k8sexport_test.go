@@ -117,7 +117,7 @@ var _ = Describe("runK8sExporter", func() {
 		Eventually(done).WithTimeout(2*time.Second).Should(BeClosed(),
 			"runK8sExporter did not return after context cancellation")
 	})
-	// The retry exists because the CRL-update signal can be weeks away on a
+	// The retry exists because the CRL-update signal can be months away on a
 	// quiet CA: without it, one failed cycle leaves every target stale until
 	// the CRL next changes. These two specs pin both halves of that — a failed
 	// cycle is retried unprompted, and a successful one is not.

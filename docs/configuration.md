@@ -53,6 +53,47 @@ Use a directory of vx-cadno's own, as here. Opening
 `/etc/puppetlabs/puppet/ssl` instead would let vx-cadno write the files this
 host's agent trusts; see [file export under systemd](file-export.md#under-systemd).
 
+## Recommended configuration
+
+Where vx-cadno and OpenVox Server share a setting, the default is usually what
+OpenVox Server does, so that a migration changes as little as possible. This
+section lists where a stricter value is recommended.
+
+### A 30-day CRL
+
+```yaml
+crl_validity_days: 30
+```
+
+By default a CRL is valid for 5 years (1825 days), as OpenVox Server's is. That can
+hide a fault. A host whose copy of the CRL stops being updated goes on accepting
+the old one until it expires, so it does not block nodes you have revoked since,
+and nothing fails to tell you.
+
+With 30 days, connections checked against such a copy start to fail within 30 days
+of its last update, under Puppet's default `certificate_revocation = chain`. The
+cost is that an outage has the same effect sooner. vx-cadno re-signs the CRL when a
+third of its lifetime remains, so if vx-cadno stops, hosts that update their copy
+daily have between about 9 and 30 days left, against about 20 months or more at the
+default.
+
+An agent cannot recover from an expired copy by itself, because it checks the
+connection it would fetch a new one over against that copy. Delete `crl.pem` on the
+host (Puppet's `hostcrl` setting) and run the agent again. So monitor it:
+
+- Use the [alerts](metrics.md) for vx-cadno and the CRL it stores. They cannot see
+  the copies on other hosts.
+- Check the copy on each host, for example with
+  `openssl crl -in /etc/puppetlabs/puppet/ssl/crl.pem -noout -nextupdate`. An agent
+  updates its own when it runs, once a day by default. For OpenVox Server's copy, see
+  [how OpenVox Server gets its CRL](file-export.md#how-openvox-server-gets-its-crl).
+
+The setting applies the next time the CRL is signed. If vx-cadno already has a
+longer CRL, restart it with the new setting and run `vx-cadno-ctl reissue-crl`. With
+several replicas, restart all of them before you run it: one still on the default
+finds a 30-day CRL due for re-signing, and signs it for 5 years within the hour. A
+host keeps its longer copy until it next updates, so check that each one does.
+
 ## Flags
 
 | Flag | Default | Description |
@@ -162,7 +203,7 @@ a `---` is refused for the same reason, since only the first would be read.
 **A negative number refuses startup too**, from the file, the environment or a
 flag, in every setting that takes a whole number. `0` is how most of them spell
 "use the default". A negative used to be read the same way, so
-`crl_validity_days: -5` published a 30-day CRL without a word.
+`crl_validity_days: -5` published a CRL of the default lifetime without a word.
 
 The exception is `-1` in `ca_path_length`, `csr_rate_limit`, `ocsp_rate_limit`,
 `ca_signing_concurrency` and `superseded_cert_revoke_after_sec`. Those spell
@@ -232,7 +273,8 @@ leaf_validity_days: 0 # 0 = built-in default (~5 years); positive integer overri
 promote_cn_to_san: true # add the CN as a DNS SAN when a CSR carries no DNS SAN (RFC 2818); first issuance only
 allow_subject_alt_names: false # let a CSR request SANs of its own; see "Subject alternative names requested by a CSR"
 allow_duplicate_certs: false # let a CSR replace a pending one or queue beside a certificate; see "Duplicate certificate requests"
-crl_validity_days: 0  # 0 = built-in default (30 days); positive integer overrides
+crl_validity_days: 0  # 0 = built-in default (1825, 5 years); positive integer overrides
+                      # 30 is recommended: see "Recommended configuration"
                       # (vx-cadno-ctl import cannot read this file: pass it --crl-validity-days)
 csr_rate_limit: 60    # max CSR submissions per IP per minute; 0 = disable rate limiting; see "Rate limit"
 ocsp_rate_limit: 300  # max OCSP requests per IP per minute while enable_ocsp is set; 0 = disable
@@ -246,7 +288,7 @@ ca_signing_concurrency: -1     # -1/unset = max(4, GOMAXPROCS); 0 = unbounded
 disable_crl_refresh: false     # true = never auto-refresh the CRL
 # Raising crl_refresh_interval_sec? Widen the alerting mixin's crlUpdateWindow too.
 crl_refresh_interval_sec: 0    # how often to check; 0 = built-in default (1h)
-crl_refresh_before_sec: 0      # re-sign when remaining validity < this; 0 = crl_validity/3
+crl_refresh_before_sec: 0      # re-sign when remaining validity < this; 0 = crl_validity/3 (OpenVox Server: 30 days)
 # Background CRL sync reloads the stored CRL into the copy this replica's
 # revocation checks read, so a revocation performed on another replica takes
 # effect here. Read-only, runs on every replica, and is not covered by
