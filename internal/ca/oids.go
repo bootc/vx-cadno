@@ -24,6 +24,10 @@ import (
 )
 
 var (
+	// oidCommonName is the X.520 commonName attribute type, the one subject
+	// attribute a certificate signed from a CSR carries.
+	oidCommonName = asn1.ObjectIdentifier{2, 5, 4, 3}
+
 	// OIDAIA is the Authority Information Access extension (RFC 5280 §4.2.2.1).
 	OIDAIA = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 1}
 

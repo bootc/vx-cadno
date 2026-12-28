@@ -286,6 +286,13 @@ come from an administrator rather than from an agent's CSR.
 The refusal names no entries back to the requester; look in vx-cadno's log at
 `WARN` for which ones were refused.
 
+### Certname length
+
+vx-cadno issues no certificate for a new name longer than 247 bytes. OpenVox
+Server has no such check; its limit comes from the filesystem it stores
+certificates on. Names already issued keep working. See [certname
+length](../api.md#certname-length).
+
 ### Duplicate certificate requests
 
 Parity: `allow_duplicate_certs` defaults to `false`, as OpenVox Server's
