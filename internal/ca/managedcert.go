@@ -837,7 +837,8 @@ const (
 )
 
 // skipForSaveBackoff reports whether this pass should be withheld, and for how
-// much longer, because the entry's store recently refused a write.
+// much longer, because its certificate recently could not be stored, in the
+// entry's own store or in vx-cadno's.
 //
 // # Why a failed write must not simply be retried every pass
 //
@@ -846,6 +847,11 @@ const (
 // is no overlap window to grant -- which appends a CRL entry and re-signs the
 // CRL. issueLeafLocked has already appended an inventory row. Both are
 // permanent. The next pass does it again.
+//
+// When vx-cadno's own storage takes the inventory entry and refuses the
+// certificate, the pass ends before Save. There is nothing to revoke then, but
+// the entry is permanent too, and revoking the name later puts every one of them
+// on the CRL. So that failure is counted here as well.
 //
 // Nothing in the loop stops that. Only a failed LOAD ends a pass early, so a
 // store that is readable and not writable -- a read-only mount, an RBAC rule
@@ -1042,15 +1048,15 @@ func (c *CA) reconcileManagedCert(ctx context.Context, m ManagedCert, now time.T
 			}
 			return nil
 		}
-		// Withheld if this entry's store has been refusing writes. Checked
+		// Withheld if its certificates could not be stored. Checked
 		// after the decision, so a store that starts accepting again is noticed
 		// on the first pass that would have issued, and before any signing, so
 		// a withheld pass leaves no CRL entry and no inventory row -- which is
 		// the whole point. See skipForSaveBackoff.
 		if remaining, skip := c.skipForSaveBackoff(subject, now); skip {
-			slog.Warn("Not reissuing a managed certificate yet: its store refused the last "+
-				"write, and each failed attempt leaves a revoked serial on the CRL for the "+
-				"life of the certificate it signed. Fix the store; this retries on its own",
+			slog.Warn("Not reissuing a managed certificate yet: the last one could not be stored, "+
+				"in its own store or in vx-cadno's, and each failed attempt leaves a serial in the "+
+				"inventory or on the CRL. Fix the storage named in the earlier error; this retries on its own",
 				"subject", subject, "reason", reason.String(),
 				"retry_in", remaining.Round(time.Second).String())
 			withheld = true
@@ -1287,6 +1293,10 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 			m.Spec.ExtKeyUsage, m.Spec.TTL)
 	}()
 	if err != nil {
+		if errors.Is(err, errRecordedNotStored) {
+			// It left an inventory entry, so it counts towards the backoff.
+			c.recordSaveOutcome(subject, time.Now().UTC(), true)
+		}
 		return false, fmt.Errorf("signing a certificate for %s: %w", subject, err)
 	}
 
@@ -1302,7 +1312,12 @@ func (c *CA) issueManagedUnderSubjectLock(ctx context.Context, m ManagedCert, re
 			"subject", subject, "error", err)
 	}
 
-	saveErr := m.Save(ctx, certPEM, keyPEM)
+	// Like the writes before it, whether or not the pass has been cancelled: at
+	// shutdown the certificate would otherwise be revoked just after it was
+	// issued. The pass's deadline still bounds it.
+	saveCtx, cancelSave := finishContext(ctx)
+	defer cancelSave()
+	saveErr := m.Save(saveCtx, certPEM, keyPEM)
 	c.recordSaveOutcome(subject, time.Now().UTC(), saveErr != nil)
 	if err := saveErr; err != nil {
 		// Nothing ever saw this key: it was generated in this call, under this

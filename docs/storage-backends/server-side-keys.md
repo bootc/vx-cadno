@@ -23,9 +23,9 @@ write. The offline command reports the permission error. `/generate` answers
 `500 Internal Server Error`, and vx-cadno logs `Generate failed` with an error
 beginning `failed to save private key for <subject>`.
 
-That failure comes after the certificate is signed: the certificate is deleted
-again, but each failed attempt has used a serial and left an inventory entry.
-Signing never writes to `private/`, so it is not affected by this.
+The key is saved before the certificate is issued, so a failed attempt issues
+nothing and leaves no inventory entry. Signing never writes to `private/`, so it
+is not affected by this.
 Whether a later uid can reach the rest of the store depends on the backend. For
 SQLite, see [the SQLite backend](sql.md#sqlite-backend).
 Managed certificates do not use `private/` either: each writes its key to its

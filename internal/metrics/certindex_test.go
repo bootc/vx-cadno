@@ -146,6 +146,8 @@ var _ = Describe("Collector over a certificate index", func() {
 		legacy := storeMinted("legacy-node", 0xA1B)
 		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
 			"0x0A1B", legacy.NotBefore, legacy.NotAfter, "legacy-node"))).To(Succeed())
+		// As the startup repair leaves it.
+		Expect(myCA.Storage.SetCertProjection(ctx, "0x0A1B", storage.CertProjection{Fingerprint: "00"})).To(Succeed())
 
 		counter.reads.Store(0)
 		viaIndex := gather(metrics.NewCollector(myCA))
@@ -169,7 +171,7 @@ var _ = Describe("Collector over a certificate index", func() {
 			map[string]string{"subject": "cleaned-node"})).To(BeNil(), "a cleaned certificate is not live")
 	})
 
-	// The window between storing a certificate and writing its row. The
+	// The inventory was lost, or an issuance was interrupted before #921. The
 	// certificate is live, so leaving it out would hide its expiry.
 	It("reads the stored certificate for a subject the index has no row for", func() {
 		signCert("indexed-node")
@@ -182,6 +184,53 @@ var _ = Describe("Collector over a certificate index", func() {
 			map[string]string{"subject": "rowless-node", "serial": "B00", "state": "signed"})
 		Expect(notAfter).NotTo(BeNil())
 		Expect(gaugeValue(notAfter)).To(Equal(float64(rowless.NotAfter.Unix())))
+	})
+
+	It("reports the certificate in use after a renewal that could not be stored (#921)", func() {
+		signCert("renewing-node")
+		before := gather(metrics.NewCollector(myCA))
+
+		counter.refuseCerts = true
+		_, err := myCA.RenewStored(ctx, "renewing-node", nil)
+		Expect(err).To(MatchError(errCertRefused))
+		counter.refuseCerts = false
+
+		after := gather(metrics.NewCollector(myCA))
+		for _, family := range leafFamilies {
+			Expect(seriesOf(after, family)).To(Equal(seriesOf(before, family)), family)
+		}
+	})
+
+	// The startup repair cannot give such a row its details, so it stays without
+	// them, and the certificate's expiry must still be reported.
+	It("reports a certificate crypto/x509 cannot parse from its row", func() {
+		keyDER, err := x509.MarshalPKCS8PrivateKey(myCA.CAKey)
+		Expect(err).NotTo(HaveOccurred())
+		certPEM, err := testutil.UnparseableCert("mapped-node", big.NewInt(0xABC123),
+			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: myCA.CACert.Raw}),
+			pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(myCA.Storage.SaveCert(ctx, "mapped-node", certPEM)).To(Succeed())
+		notBefore := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+		notAfter := notBefore.Add(90 * 24 * time.Hour)
+		expiry := func(serial string) *float64 {
+			m := gather(metrics.NewCollector(myCA)).findByLabels("vx_cadno_leaf_certificate_not_after_timestamp_seconds",
+				map[string]string{"subject": "mapped-node", "serial": serial, "state": "signed"})
+			if m == nil {
+				return nil
+			}
+			v := gaugeValue(m)
+			return &v
+		}
+
+		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
+			"0x0ABC123", notBefore, notAfter, "mapped-node"))).To(Succeed())
+		Expect(expiry("ABC123")).To(HaveValue(Equal(float64(notAfter.Unix()))))
+
+		// A newer row that names another certificate says nothing about this one.
+		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
+			"DEF456", notBefore, notAfter.Add(time.Hour), "mapped-node"))).To(Succeed())
+		Expect(expiry("DEF456")).To(BeNil())
 	})
 
 	// One entry per way leafFromRecord can refuse a row. A row that parses in
@@ -271,6 +320,8 @@ var _ = Describe("Collector over a certificate index", func() {
 		cert := storeMinted("migrated-node", 0xB0B)
 		Expect(myCA.Storage.AppendInventory(ctx, storage.FormatInventoryLine(
 			"0x0B0B", cert.NotBefore, cert.NotAfter, "migrated-node"))).To(Succeed())
+		// As the startup repair leaves it.
+		Expect(myCA.Storage.SetCertProjection(ctx, "0x0B0B", storage.CertProjection{Fingerprint: "00"})).To(Succeed())
 		// By serial, and forced because it is the certificate in circulation:
 		// revoking by subject refuses a row spelt this way, which is a gap of
 		// its own and not this spec's subject.
@@ -338,6 +389,17 @@ func leafSerial(g gathered, subject string) string {
 type certReadCounter struct {
 	storage.Backend
 	reads atomic.Int64
+	// refuseCerts makes storing a certificate fail.
+	refuseCerts bool
+}
+
+var errCertRefused = errors.New("simulated: certificate not stored")
+
+func (b *certReadCounter) Put(ctx context.Context, key string, data []byte, kind storage.BlobKind) error {
+	if b.refuseCerts && strings.HasPrefix(key, storage.CertKey("")) {
+		return errCertRefused
+	}
+	return b.Backend.Put(ctx, key, data, kind)
 }
 
 func (b *certReadCounter) Get(ctx context.Context, key string) ([]byte, error) {

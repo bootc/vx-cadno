@@ -838,6 +838,8 @@ func (c *CA) signWithDuration(ctx context.Context, subject string, ttl time.Dura
 	}
 
 	// Remove the pending CSR now that we have a signed cert.
+	ctx, cancel := finishContext(ctx)
+	defer cancel()
 	if err := c.Storage.DeleteCSR(ctx, subject); err != nil {
 		slog.Warn("Could not delete CSR after signing", "subject", subject, "error", err)
 	}
@@ -874,12 +876,39 @@ func (c *CA) issueNow() time.Time {
 	return time.Now()
 }
 
+// errRecordedNotStored is in issueLeafLocked's error when the certificate was
+// signed and is in the inventory, and storing it failed. A caller that keeps an
+// audit record of what was signed writes it for this error too.
+var errRecordedNotStored = errors.New("is recorded in the inventory but the certificate was not stored")
+
+// finishContext returns the context for the work that follows a signature: ctx
+// with the same deadline, but no longer cancelled when ctx is. The API passes
+// the request's context down, so without this a client that disconnects would
+// stop an issuance between two of its writes. The deadline, LockTimeout from
+// when the caller started, still bounds the work.
+//
+// Call it outside a CRL-lock closure, never inside: see rule 13 in
+// docs/development/locking.md.
+func finishContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	detached := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(detached, deadline)
+	}
+	return context.WithTimeout(detached, LockTimeout)
+}
+
 // issueLeafLocked builds, signs, and persists a leaf certificate for subject
 // from the given public key, SANs, extended key usages, and extra extensions
 // (Puppet OIDs from the signing path; every carried extension of the original
-// from reissueLeafLocked), then appends the inventory entry and updates the in-memory serial
-// index. ttl=0 means use the default certValidity. c.mu must be held by the
-// caller.
+// from reissueLeafLocked), and updates the in-memory serial index. ttl=0 means
+// use the default certValidity. c.mu must be held by the caller.
+//
+// The inventory entry is written before the certificate is stored, as OpenVox
+// Server does, so that whatever interrupts the two, no certificate is ever
+// served that the inventory does not list (#921). It also means there is nothing
+// to undo when either write fails: a renewal's predecessor stays stored until its
+// replacement overwrites it. What a failed store does leave is an entry for a
+// certificate that nobody received.
 //
 // eku=nil means the serverAuth+clientAuth pair, and two of the four callers
 // arrive at something else, so this is no longer what every certificate gets:
@@ -1051,38 +1080,35 @@ func (c *CA) issueLeafLocked(ctx context.Context, subject string, subjectName pk
 
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certBytes})
 
-	if err := c.Storage.SaveCert(ctx, subject, certPEM); err != nil {
-		return nil, fmt.Errorf("failed to save cert for %s: %w", subject, err)
-	}
-
-	// Denormalise the display projection for the certificate index from the
-	// certificate as actually signed (parsed back from the DER, not the
-	// template, so the recorded extensions are exactly what verifiers see).
-	// A parse failure here is unreachable for bytes CreateCertificate just
-	// produced; degrade to a projection-less record rather than failing the
-	// issuance.
-	var proj *storage.CertProjection
-	if signedCert, perr := x509.ParseCertificate(certBytes); perr == nil {
-		p := certProjectionFor(signedCert, c.StatusFingerprintAlgorithms)
-		proj = &p
-	} else {
-		slog.Warn("Failed to parse just-signed certificate for index projection",
-			"subject", subject, "error", perr)
-	}
+	// Not before this point: the wait for a signing slot has to end when the
+	// client goes.
+	ctx, cancel := finishContext(ctx)
+	defer cancel()
 
 	inventoryEntry := storage.FormatInventoryLine(serialStr, template.NotBefore, template.NotAfter, subject)
-	if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, proj); err != nil {
-		// Roll back the cert so storage and inventory stay in sync. Log but don't
-		// propagate the cleanup error; the caller already has an error to handle.
-		if delErr := c.Storage.DeleteCert(ctx, subject); delErr != nil {
-			slog.Warn("Failed to roll back cert after inventory write failure",
-				"subject", subject, "error", delErr)
-		}
+	if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, nil); err != nil {
 		return nil, fmt.Errorf("failed to update inventory for %s: %w", subject, err)
 	}
 
 	// Update in-memory serial index for O(1) OCSP lookups.
 	c.indexSerialLocked(serialStr, subject)
+
+	if err := c.Storage.SaveCert(ctx, subject, certPEM); err != nil {
+		return nil, fmt.Errorf("failed to save cert for %s: serial %s %w: %w",
+			subject, serialStr, errRecordedNotStored, err)
+	}
+
+	// From the certificate as actually signed, parsed back from the DER and not
+	// taken from the template, so the recorded extensions are exactly what
+	// verifiers see. A parse failure is unreachable for bytes CreateCertificate
+	// just produced; leave the entry without a projection rather than failing
+	// the issuance.
+	if signedCert, err := x509.ParseCertificate(certBytes); err == nil {
+		c.projectCert(ctx, subject, serialStr, signedCert)
+	} else {
+		slog.Warn("Failed to parse just-signed certificate for index projection",
+			"subject", subject, "error", err)
+	}
 
 	slog.Debug("Certificate signed",
 		"subject", subject,
@@ -1163,7 +1189,7 @@ func (c *CA) reissueLeafLocked(ctx context.Context, subject string, original *x5
 		carried = append(carried, ext)
 	}
 	certPEM, err := c.issueLeafLocked(ctx, subject, original.Subject, pubKey, subjectAltNames{}, carried, nil, 0)
-	if err != nil {
+	if err != nil && !errors.Is(err, errRecordedNotStored) {
 		return nil, err
 	}
 
@@ -1185,7 +1211,7 @@ func (c *CA) reissueLeafLocked(ctx context.Context, subject string, original *x5
 			audit.Event(audit.CertificateAuthGrantIssued),
 			"subject", subject, "grant", name+"="+grants[name], "renewal", renewal)
 	}
-	return certPEM, nil
+	return certPEM, err
 }
 
 // ErrNotFound is returned by Clean when storage answered that the subject has
@@ -1784,6 +1810,11 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 			return err
 		}
 
+		// For what follows the signing, so that a client that goes away cannot
+		// leave the certificate it replaced unretired.
+		finishCtx, cancelFinish := finishContext(ctx)
+		defer cancelFinish()
+
 		// Sign the replacement while holding c.mu, releasing it via defer
 		// before the revoke step below re-acquires it (c.mu is non-reentrant).
 		// The closure keeps the unlock panic-safe: a panic mid-sign still frees
@@ -1817,7 +1848,7 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 			// for the name. AutoRenew has never
 			// done this and still does not -- see its godoc. Best-effort, as
 			// that removal was: a failure here must not undo the renewal.
-			if err := c.Storage.DeleteCSR(ctx, subject); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := c.Storage.DeleteCSR(finishCtx, subject); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				slog.Warn("Could not delete pending CSR after renewal", "subject", subject, "error", err)
 			}
 			return certPEM, nil
@@ -1839,7 +1870,7 @@ func (c *CA) Renew(ctx context.Context, subject string, csrPEM []byte, presented
 		// here shouldn't undo the renewal the caller is waiting on.
 		// Lock ordering: subject-lock (held) -> CRL-lock -> c.mu, matching Clean.
 		for _, oldSerial := range replaced {
-			if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
+			if err := c.supersedeReplaced(finishCtx, subject, oldSerial); err != nil {
 				// The failure is already counted, into supersedeFailures on
 				// either path. Here we only note it and let the renewal stand.
 				slog.Warn("Renew: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)
@@ -1981,6 +2012,9 @@ func (c *CA) AutoRenew(ctx context.Context, presentedCert *x509.Certificate) ([]
 			return err
 		}
 
+		finishCtx, cancelFinish := finishContext(ctx) // as in Renew
+		defer cancelFinish()
+
 		// Issue the replacement while holding c.mu, releasing it via defer
 		// before the revoke step below re-acquires it (c.mu is non-reentrant).
 		// The closure keeps the unlock panic-safe: a panic mid-issue still
@@ -2007,7 +2041,7 @@ func (c *CA) AutoRenew(ctx context.Context, presentedCert *x509.Certificate) ([]
 		// for whatever overlap SupersedeAfter grants. Best effort: a failure
 		// here shouldn't undo the renewal the agent is waiting on.
 		// Lock ordering: subject-lock (held) -> CRL-lock -> c.mu, matching Clean.
-		if err := c.supersedeReplaced(ctx, subject, oldSerial); err != nil {
+		if err := c.supersedeReplaced(finishCtx, subject, oldSerial); err != nil {
 			// Counted already, into supersedeFailures on either path. Here we
 			// only note it and let the renewal stand.
 			slog.Warn("AutoRenew: failed to retire replaced certificate", "subject", subject, "serial", oldSerial, "error", err)

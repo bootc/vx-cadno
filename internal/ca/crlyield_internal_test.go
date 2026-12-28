@@ -1504,9 +1504,9 @@ var _ = Describe("Background sweeps on the CRL lock (#347)", func() {
 	})
 })
 
-// detachedInCRLLock reports every context.WithoutCancel, context.Background or
-// context.TODO call inside a closure that runs under the CRL lock, and how many
-// such closures it found.
+// detachedInCRLLock reports every context.WithoutCancel, context.Background,
+// context.TODO or finishContext call inside a closure that runs under the CRL
+// lock, and how many such closures it found.
 //
 // A closure runs under the CRL lock when it is an argument to a WithLock or
 // WithLockYielding call naming lockNameCRL, or to withCRLLockCounted,
@@ -1515,7 +1515,7 @@ var _ = Describe("Background sweeps on the CRL lock (#347)", func() {
 // #347 removed.
 //
 // It is syntactic, and two shapes get past it. A helper called from inside the
-// closure that detaches a context of its own is not seen. Nor is a closure that
+// closure that detaches a context of its own is not seen, finishContext apart. Nor is a closure that
 // captures a context detached before the lock and re-times it inside, starting
 // a fresh budget: sweepStep does exactly that, once, at acquisition, and it is
 // the only thing that may. Those are the limits of a check like this one, and
@@ -1558,7 +1558,7 @@ func detachedInCRLLock(fset *token.FileSet, file *ast.File) (found []token.Posit
 				// Every way to a context that does not end with the
 				// acquisition's: detaching from it, or starting afresh.
 				if isContextCall(inner.Fun, "WithoutCancel") || isContextCall(inner.Fun, "Background") ||
-					isContextCall(inner.Fun, "TODO") {
+					isContextCall(inner.Fun, "TODO") || isFinishContext(inner.Fun) {
 					found = append(found, fset.Position(inner.Pos()))
 				}
 				return true
@@ -1611,6 +1611,12 @@ func neutralCRLSites(file *ast.File) map[string]bool {
 		})
 	}
 	return sites
+}
+
+// isFinishContext reports whether fun is this package's finishContext.
+func isFinishContext(fun ast.Expr) bool {
+	id, ok := fun.(*ast.Ident)
+	return ok && id.Name == "finishContext"
 }
 
 // isContextCall reports whether fun is context.<name>.
@@ -1784,6 +1790,14 @@ func f(c *CA, ctx context.Context) {
 func f(c *CA, ctx context.Context) {
 	_ = c.Storage.WithLock(ctx, lockNameCRL, func() error {
 		return use(context.TODO())
+	})
+}`, 1),
+		Entry("flags finishContext inside a CRL-lock closure", `
+func f(c *CA, ctx context.Context) {
+	_ = c.Storage.WithLock(ctx, lockNameCRL, func() error {
+		x, cancel := finishContext(ctx)
+		defer cancel()
+		return use(x)
 	})
 }`, 1),
 		Entry("accepts one derived before the lock is taken", `

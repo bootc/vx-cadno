@@ -495,6 +495,49 @@ because the CA certificate has expired. Such a refusal is still a `409`, but
 the body now gives the reason instead of `conflict`
 ([#839](https://github.com/voxpupuli/vx-cadno/issues/839)).
 
+### Certificates stored without an inventory entry
+
+A signing, renewal or import that was interrupted, for example because storage
+stopped answering, could leave its certificate stored but missing from the
+inventory ([#921](https://github.com/voxpupuli/vx-cadno/issues/921)). vx-cadno
+now writes the inventory entry first, as OpenVox Server does.
+
+- **An interruption before you upgraded may have left such a certificate.**
+  - If the name had no certificate before, run `vx-cadno-ctl list --all` once.
+    For each one, vx-cadno logs `statuses: stored certificate has no index row`
+    with its name.
+  - If it was a renewal, nothing is logged. `GET /certificate_status/{subject}`
+    and the name's entry in `GET /certificate_statuses/all` then give different
+    serials: the first is the stored certificate's.
+  - On the `filesystem` backend neither shows it. Compare the serials of the
+    certificates in `signed/` with `inventory.txt` instead.
+- **To repair one, import the stored certificate again.** This adds the missing
+  entry and revokes nothing. The port is 8141 on a `.deb` or `.rpm` install:
+
+  ```bash
+  curl -fsS --cacert ca.pem -o node.pem \
+    https://vx-cadno.example.com:8140/puppet-ca/v1/certificate/node1.example.com
+  vx-cadno-ctl import-cert --certname node1.example.com --cert-file node.pem
+  ```
+
+  If the name should have no access, use `vx-cadno-ctl clean` instead, which
+  adds the entry, revokes the certificate and deletes it.
+- **A failure can now leave the opposite.** If the entry is written and the
+  certificate cannot be stored, the inventory lists a serial that nobody
+  received. The log names it. It needs no action, and the next attempt issues a
+  new certificate. Until then, on every backend except `filesystem`, vx-cadno
+  warns after a failed renewal that the stored certificate does not match the
+  index record: at each start, and whenever certificates are listed.
+- **A request whose client disconnects can still complete.** Once the
+  certificate is signed, vx-cadno finishes issuing it, so check the name's
+  status before you send the request again. For `POST /generate/{subject}`, see
+  [server-side key generation](api.md#server-side-key-generation).
+- **Issuing takes one more small write** on every backend except `filesystem`,
+  which adds the details `vx-cadno-ctl list` shows once the certificate is
+  stored. If the write fails, the certificate is still issued, vx-cadno logs a
+  warning, and `list` reads the certificate itself until the next start. On etcd
+  and Redis the write takes two short reads as well.
+
 ### Outbound requests
 
 When vx-cadno fetches upstream CRLs from

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/voxpupuli/vx-cadno/internal/storage"
@@ -50,7 +51,7 @@ type ImportResult struct {
 	Serial    string // uppercase hex, no leading zeros — the form used in the inventory, CRL, and OCSP responses
 	NotBefore time.Time
 	NotAfter  time.Time
-	Imported  bool // false when this call was a no-op (cert already tracked identically)
+	Imported  bool // false when this call was a no-op (cert already stored and in the inventory)
 }
 
 // certMatchesSubject reports whether subject equals the certificate's CN or
@@ -85,7 +86,9 @@ func certMatchesSubject(cert *x509.Certificate, subject string) bool {
 // Returns, for errors.Is branching:
 //   - ErrNotInitialized — the CA certificate or key has not been loaded.
 //   - ErrImportInvalid — any client-supplied input problem (see its doc).
-//   - ErrSerialExists — the certificate's serial is already tracked.
+//   - ErrSerialExists — the certificate's serial is already tracked, unless by
+//     an earlier import of this certificate that did not finish: repeating that
+//     one completes it.
 //   - ErrCertExists — a live certificate already exists for subject.
 func (c *CA) ImportCertificate(ctx context.Context, subject string, certPEM []byte) (*ImportResult, error) {
 	if c.CACert == nil || c.CAKey == nil {
@@ -157,13 +160,26 @@ func (c *CA) ImportCertificate(ctx context.Context, subject string, certPEM []by
 // importCertificateLocked performs the storage-mutating part of
 // ImportCertificate. c.mu must be held by the caller.
 func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr string, cert *x509.Certificate, certPEM []byte) (*ImportResult, error) {
-	// Idempotent-duplicate check: if the exact same certificate is already
-	// the live cert tracked for this subject, accept with no further writes.
 	existingPEM, err := c.Storage.GetCert(ctx, subject)
+	held := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("checking for an existing certificate for %s: %w", subject, err)
 	}
-	if existing := parseCertPEM(existingPEM); existing != nil && bytes.Equal(existing.Raw, cert.Raw) {
+	existing := parseCertPEM(existingPEM)
+	stored := existing != nil && bytes.Equal(existing.Raw, cert.Raw)
+
+	// An ordering pre-check: AppendInventoryRecord below is the authoritative,
+	// race-safe one. This exists so that a request tripping both the
+	// serial-conflict and active-certificate-conflict conditions reports
+	// ErrSerialExists, matching the documented priority order.
+	listed, err := c.Storage.SerialExists(ctx, serialStr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check serial uniqueness for %s: %w", subject, err)
+	}
+
+	switch {
+	case stored && listed:
+		// The exact same certificate again: accept with no further writes.
 		return &ImportResult{
 			Subject:   subject,
 			Serial:    serialStr,
@@ -171,49 +187,53 @@ func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr str
 			NotAfter:  cert.NotAfter,
 			Imported:  false,
 		}, nil
-	}
-
-	// Global serial-conflict check (ordering pre-check only — see
-	// AppendInventory below for the authoritative, race-safe enforcement).
-	// This exists purely so that a request tripping both the serial-conflict
-	// and active-certificate-conflict conditions reports ErrSerialExists,
-	// matching the documented priority order, rather than whichever check
-	// happened to run first.
-	exists, err := c.Storage.SerialExists(ctx, serialStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check serial uniqueness for %s: %w", subject, err)
-	}
-	if exists {
-		return nil, fmt.Errorf("%w: serial %s", ErrSerialExists, serialStr)
-	}
-
-	// Active-certificate check / revoked eviction: blocks if a live cert
-	// already exists for this subject, evicts it if revoked.
-	if err := c.evictRevokedLocked(ctx, subject); err != nil {
-		return nil, err
-	}
-
-	if err := c.Storage.SaveCert(ctx, subject, certPEM); err != nil {
-		return nil, fmt.Errorf("failed to save imported cert for %s: %w", subject, err)
-	}
-
-	proj := certProjectionFor(cert, c.StatusFingerprintAlgorithms)
-	inventoryEntry := storage.FormatInventoryLine(serialStr, cert.NotBefore, cert.NotAfter, subject)
-	if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, &proj); err != nil {
-		// Roll back the cert so storage and inventory stay in sync, same as
-		// signWithDuration's rollback-on-failure.
-		if delErr := c.Storage.DeleteCert(ctx, subject); delErr != nil {
-			slog.Warn("Failed to roll back cert after inventory write failure",
-				"subject", subject, "error", delErr)
+	case stored:
+		// Stored without an entry, as a failure could leave one before #921.
+		// The entry is all that is missing.
+	case listed:
+		// The entry is written first, so an import that then failed to store
+		// the certificate left this. Anything else is a conflict.
+		unfinished := false
+		if !held {
+			if unfinished, err = c.importUnfinishedLocked(ctx, subject, serialStr, cert); err != nil {
+				return nil, err
+			}
 		}
-		if errors.Is(err, storage.ErrDuplicateSerial) {
-			return nil, fmt.Errorf("%w: %v", ErrSerialExists, err)
+		if !unfinished {
+			return nil, fmt.Errorf("%w: serial %s", ErrSerialExists, serialStr)
 		}
-		return nil, fmt.Errorf("failed to update inventory for %s: %w", subject, err)
+	default:
+		// Active-certificate check / revoked eviction: blocks if a live cert
+		// already exists for this subject, evicts it if revoked.
+		if err := c.evictRevokedLocked(ctx, subject); err != nil {
+			return nil, err
+		}
+	}
+
+	// The entry before the certificate, and both whether or not the client is
+	// still there, for the reasons issueLeafLocked gives.
+	ctx, cancel := finishContext(ctx)
+	defer cancel()
+	if !listed {
+		inventoryEntry := storage.FormatInventoryLine(serialStr, cert.NotBefore, cert.NotAfter, subject)
+		if err := c.Storage.AppendInventoryRecord(ctx, inventoryEntry, nil); err != nil {
+			if errors.Is(err, storage.ErrDuplicateSerial) {
+				return nil, fmt.Errorf("%w: %v", ErrSerialExists, err)
+			}
+			return nil, fmt.Errorf("failed to update inventory for %s: %w", subject, err)
+		}
 	}
 
 	// Update in-memory serial index for O(1) OCSP lookups.
 	c.indexSerialLocked(serialStr, subject)
+
+	if !stored {
+		if err := c.Storage.SaveCert(ctx, subject, certPEM); err != nil {
+			return nil, fmt.Errorf("failed to save imported cert for %s: serial %s %w; import it again to finish: %w",
+				subject, serialStr, errRecordedNotStored, err)
+		}
+	}
+	c.projectCert(ctx, subject, serialStr, cert)
 
 	slog.Info("Certificate imported",
 		"subject", subject,
@@ -229,4 +249,32 @@ func (c *CA) importCertificateLocked(ctx context.Context, subject, serialStr str
 		NotAfter:  cert.NotAfter,
 		Imported:  true,
 	}, nil
+}
+
+// importUnfinishedLocked reports whether the inventory entry with cert's serial
+// is what an earlier import of cert for subject left when it could not store the
+// certificate. The caller has found the serial listed and nothing stored for
+// subject.
+//
+// SECURITY: a certificate that was cleaned leaves the same two facts behind, and
+// importing it again would serve a revoked certificate, so the CRL is read afresh
+// and a revoked serial is refused.
+// NIST 800-53: IA-5(2) (PKI-Based Authentication)
+func (c *CA) importUnfinishedLocked(ctx context.Context, subject, serialStr string, cert *x509.Certificate) (bool, error) {
+	entries, err := c.Storage.InventoryEntries(ctx)
+	if err != nil {
+		return false, fmt.Errorf("reading the inventory entry for serial %s: %w", serialStr, err)
+	}
+	if !slices.Contains(entries, storage.InventoryEntry{
+		Serial:    serialStr,
+		NotBefore: cert.NotBefore.UTC().Format(storage.InventoryTimeFormat),
+		NotAfter:  cert.NotAfter.UTC().Format(storage.InventoryTimeFormat),
+		Subject:   subject,
+	}) {
+		return false, nil
+	}
+	if err := c.loadCRLCache(ctx); err != nil {
+		return false, fmt.Errorf("checking whether serial %s is revoked: %w", serialStr, err)
+	}
+	return !c.revokedLocked(cert.SerialNumber), nil
 }

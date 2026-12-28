@@ -241,8 +241,8 @@ func (r *subjectRevocation) log(subject string) {
 // already, and the CRL would only grow.
 //
 // The stored certificate is normally listed too. When it is not, the inventory
-// was lost or vx-cadno stopped between storing the certificate and recording it,
-// and its entry is added first: CleanupExpiredCerts drops an expired serial from
+// was lost, or an issuance was interrupted before #921, when the certificate was
+// stored first. Its entry is added before it is revoked: CleanupExpiredCerts drops an expired serial from
 // the CRL only if the inventory lists it.
 //
 // deleting is set by Clean, which is about to delete the stored certificate and

@@ -841,15 +841,13 @@ func (c *Collector) gather(ctx context.Context) (snapshot, error) {
 	// round trip per certificate, so the gather grew with the fleet until it
 	// overran its budget (#435). This is the join the certificate_statuses
 	// handler makes: the index answers for every subject it has a row for, and
-	// the stored certificate is read only for a subject it has none for (the
-	// window between writing a certificate and its row) or whose row will not
-	// parse. Revocation state comes from the CRL either way, never from the row,
+	// the stored certificate is read only for a subject it has none for, or whose
+	// row has no projection or will not parse. Revocation state comes from the CRL either way, never from the row,
 	// which is a projection maintained on a best-effort basis.
 	//
-	// What the index cannot see is a renewal in that same window: the subject
-	// still has a row, the predecessor's, so its series names the predecessor
-	// until the new row lands. The status API answers from the same row. Reading
-	// every certificate to rule that out is the cost this exists to remove.
+	// A row gets its projection once its certificate is stored, so one without it
+	// may describe a renewal that is not finished or that failed (#921), and the
+	// certificate in use is then the one to report. The status API does the same.
 	//
 	// The index is queried before the listing, so a certificate signed between
 	// the two has no row yet and is read from storage, while one cleaned between
@@ -867,12 +865,19 @@ func (c *Collector) gather(ctx context.Context) (snapshot, error) {
 	}
 	indexed := make(map[string]bool, len(records))
 	var unparsed int
+	unprojected := make(map[string]leafCert)
 	for _, rec := range records {
 		leaf, ok := leafFromRecord(rec, revoked)
 		if !ok {
 			unparsed++
 			slog.Debug("Prometheus exporter: certificate index row does not parse, reading the certificate",
 				"subject", rec.Subject, "serial", rec.Serial)
+			continue
+		}
+		if rec.Fingerprint == "" {
+			// No projection, so the row may describe a certificate that was
+			// recorded and never stored (#921). The one in use is what counts.
+			unprojected[rec.Subject] = leaf
 			continue
 		}
 		indexed[rec.Subject] = true
@@ -885,6 +890,12 @@ func (c *Collector) gather(ctx context.Context) (snapshot, error) {
 	if unparsed > 0 {
 		slog.Warn("Prometheus exporter: certificate index rows do not parse; reading their certificates instead",
 			"rows", unparsed)
+	}
+	// Debug, not a warning: one renewal that failed leaves such a row until the
+	// next one, and that is harmless.
+	if len(unprojected) > 0 {
+		slog.Debug("Prometheus exporter: certificate index rows have no certificate details; reading the stored certificates instead",
+			"rows", len(unprojected))
 	}
 	seen := make(map[string]bool, len(signed))
 	for _, subject := range signed {
@@ -901,6 +912,15 @@ func (c *Collector) gather(ctx context.Context) (snapshot, error) {
 		}
 		cert, err := parseCert(certPEM)
 		if err != nil {
+			// crypto/x509 refuses some certificates that OpenVox Server signs, and
+			// their rows never get a projection. The row still has the dates, and
+			// the serial says whether it is this certificate's.
+			if leaf, ok := unprojected[subject]; ok {
+				if serial := ca.SerialFromPEM(certPEM); serial != nil && serialHex(serial) == leaf.serial {
+					snap.leaves = append(snap.leaves, leaf)
+					continue
+				}
+			}
 			slog.Warn("Prometheus exporter: skipping unparseable certificate", "subject", subject, "error", err)
 			continue
 		}

@@ -88,7 +88,10 @@ func (s *memStore) load(context.Context) ([]byte, []byte, error) {
 	return s.certPEM, s.keyPEM, nil
 }
 
-func (s *memStore) save(_ context.Context, certPEM, keyPEM []byte) error {
+func (s *memStore) save(ctx context.Context, certPEM, keyPEM []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err // as a Secret's does
+	}
 	s.mu.Lock()
 	hook := s.saveHook
 	s.mu.Unlock()
@@ -126,6 +129,22 @@ func (s *memStore) saveCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.saves
+}
+
+// certWriteHookBackend runs onSaveCert before each write of a certificate, which
+// fails with what it returns.
+type certWriteHookBackend struct {
+	storage.Backend
+	onSaveCert func() error
+}
+
+func (b *certWriteHookBackend) Put(ctx context.Context, key string, data []byte, kind storage.BlobKind) error {
+	if strings.HasPrefix(key, storage.CertKey("")) {
+		if err := b.onSaveCert(); err != nil {
+			return err
+		}
+	}
+	return b.Backend.Put(ctx, key, data, kind)
 }
 
 var _ = Describe("Reconciling a managed certificate", func() {
@@ -573,6 +592,36 @@ var _ = Describe("Reconciling a managed certificate", func() {
 			}
 			Expect(revokedSerialsOf(myCA)).To(HaveLen(first),
 				"repeated passes against a refusing store must not accumulate CRL entries")
+		})
+
+		It("stops signing every pass when vx-cadno cannot store the certificate itself", func() {
+			// The inventory entry is written before the certificate (#921), so each
+			// of these passes leaves one.
+			refused := errors.New("signed/ is read-only")
+			hooked := &certWriteHookBackend{Backend: store.Backend(), onSaveCert: func() error { return refused }}
+			myCA.Storage = storage.NewWithBackend(hooked, filepath.Join(storeDir, "private"))
+			listed := func() int {
+				GinkgoHelper()
+				entries, err := myCA.Storage.InventoryEntries(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				return len(entries)
+			}
+			before := listed()
+
+			for range 2 {
+				_, err := reconcile()
+				Expect(err).To(MatchError(refused))
+			}
+			Expect(listed()).To(Equal(before+2), "precondition: a failed pass leaves an entry")
+
+			logs := captureLogs()
+			for range 5 {
+				_, err := reconcile()
+				Expect(err).NotTo(HaveOccurred(), "a withheld pass is not an error")
+			}
+			Expect(listed()).To(Equal(before + 2))
+			Expect(logs.String()).To(ContainSubstring("Not reissuing a managed certificate yet"))
+			Expect(fake.saveCount()).To(BeZero())
 		})
 
 		It("clears the backoff on the write that succeeds, not on a timer", func() {
@@ -1329,6 +1378,43 @@ var _ = Describe("Reconciling a managed certificate", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(failing()).To(BeTrue())
 		})
+	})
+
+	// #921: a shutdown cancels the pass. Once the certificate is signed, the
+	// pass finishes, the write to the entry's own store included.
+	It("finishes a renewal when the pass is cancelled after the signature", func() {
+		_, err := reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		predecessor := fake.stored()
+
+		passCtx, cancelPass := context.WithDeadline(ctx, time.Now().Add(45*time.Second))
+		defer cancelPass()
+		hooked := &certWriteHookBackend{Backend: store.Backend(), onSaveCert: func() error {
+			cancelPass()
+			return nil
+		}}
+		myCA.Storage = storage.NewWithBackend(hooked, filepath.Join(storeDir, "private"))
+		var saveDeadline time.Time
+		entry.Save = func(ctx context.Context, certPEM, keyPEM []byte) error {
+			saveDeadline, _ = ctx.Deadline()
+			return fake.save(ctx, certPEM, keyPEM)
+		}
+
+		issued, err := myCA.reconcileManagedCert(passCtx, entry, time.Now().UTC().Add(dueWindow))
+		Expect(passCtx.Err()).To(HaveOccurred(), "the pass must have been cancelled while it issued")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(issued).To(BeTrue())
+		want, _ := passCtx.Deadline()
+		Expect(saveDeadline).To(Equal(want), "a store that hangs must not hold up the shutdown for longer")
+
+		renewed := fake.stored()
+		Expect(renewed.SerialNumber).NotTo(Equal(predecessor.SerialNumber))
+		held, err := store.GetCert(ctx, subject)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(held).To(Equal(fake.certPEM))
+		Expect(myCA.IsRevokedSerial(ctx, renewed.SerialNumber)).To(BeFalse())
+		Expect(myCA.IsRevokedSerial(ctx, predecessor.SerialNumber)).To(BeTrue(),
+			"the replaced certificate must still be retired")
 	})
 
 	Describe("when the store write fails after signing", func() {

@@ -519,15 +519,14 @@ var _ = Describe("Certificate statuses via the certificate index", func() {
 
 	It("lists a certificate that has no index row at all", func() {
 		// Statuses reports the intersection of stored certificates and inventory
-		// rows, so the crash window between those two writes leaves a subject the
-		// index cannot see. The scan path lists it from the blobs, and without the
+		// rows, so a lost inventory, or an issuance interrupted before #921,
+		// leaves a subject the index cannot see. The scan path lists it from the blobs, and without the
 		// same treatment here the certificate vanished on SQL backends -- and its
 		// pending CSR was then reported as "requested" for a host that already
 		// holds a certificate this CA serves.
 		submitAndSign("idx-rowless", generateCSRWithSANs("idx-rowless", []string{"idx-rowless"}))
 
-		// Drop the inventory rows, keeping the certificate blob -- the state the
-		// crash window leaves, reached here by pruning everything.
+		// Drop the inventory rows, keeping the certificate blob.
 		_, err := store.PruneInventory(ctx, func(storage.InventoryEntry) bool { return false })
 		Expect(err).NotTo(HaveOccurred())
 
@@ -543,8 +542,8 @@ var _ = Describe("Certificate statuses via the certificate index", func() {
 		submitAndSign("idx-legacy", generateCSRWithSANs("idx-legacy", []string{"idx-legacy"}))
 
 		// Append a projection-less inventory row for the same subject, as a
-		// legacy blob import (or the crash window between blob and inventory
-		// writes) would leave behind. Being the subject's latest issuance it
+		// legacy blob import (or an issuance whose certificate could not be
+		// stored) would leave behind. Being the subject's latest issuance it
 		// is the row the index serves, its serial does not match the stored
 		// PEM, and no repair pass runs between here and the request.
 		Expect(store.AppendInventory(ctx,

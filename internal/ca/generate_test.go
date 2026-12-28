@@ -360,7 +360,7 @@ var _ = Describe("CA Generate", func() {
 		Expect(key.PublicKey.E).To(Equal(certPub.E))
 	})
 
-	It("cleans up cert when private key save fails", func() {
+	It("issues no certificate when private key save fails", func() {
 		// Make the private key directory read-only to force SavePrivateKey failure.
 		privDir := filepath.Join(tmpDir, "private")
 		Expect(os.Chmod(privDir, 0555)).To(Succeed())
@@ -370,9 +370,8 @@ var _ = Describe("CA Generate", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to save private key"))
 
-		// The signed cert should NOT remain on disk.
 		Expect(store.HasCert(context.Background(), "gen-key-fail")).To(BeFalse(),
-			"cert should be cleaned up when private key save fails")
+			"no cert may be stored whose private key was not saved")
 
 		// No pending CSR should remain either.
 		Expect(store.HasCSR(context.Background(), "gen-key-fail")).To(BeFalse())
@@ -1056,39 +1055,6 @@ var _ = Describe("CA GenerateWithOptions replacement", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(buf.String()).NotTo(ContainSubstring("authorisation extension"),
 			"an ordinary node certificate must not look like a grant in the log")
-	})
-
-	It("records the grant even when a later step fails and rolls the certificate back", func() {
-		// SECURITY: the audit line must not be contingent on the rest of the
-		// call succeeding. By the time issueLeafLocked returns, the grant is
-		// signed into a certificate and has consumed a serial and an inventory
-		// row; the SavePrivateKey rollback below deletes the certificate blob
-		// but neither of those, so a grant logged at the end of the closure
-		// would leave a privileged issuance with no trace outside the DER.
-		// Move the AuthGrants loop back below SavePrivateKey and this is the
-		// only spec that notices. NIST 800-53: AU-2.
-		privDir := filepath.Join(tmpDir, "private")
-		Expect(os.Chmod(privDir, 0o555)).To(Succeed())
-		DeferCleanup(func() { _ = os.Chmod(privDir, 0o755) })
-		if os.Geteuid() == 0 {
-			Skip("root ignores directory permissions")
-		}
-
-		var buf bytes.Buffer
-		orig := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-		defer slog.SetDefault(orig)
-
-		_, err := myCA.GenerateWithOptions(ctx, "rolled-back-node", ca.GenerateOptions{
-			AuthGrants:                []ca.AuthGrant{ca.PpCliAuth()},
-			RetainPrivateKeyInStorage: true,
-		})
-		Expect(err).To(HaveOccurred())
-		Expect(store.HasCert(ctx, "rolled-back-node")).To(BeFalse(),
-			"the rollback is what makes this the awkward case worth pinning")
-
-		Expect(buf.String()).To(ContainSubstring("rolled-back-node"))
-		Expect(buf.String()).To(ContainSubstring("pp_cli_auth=true"))
 	})
 
 	It("emits the key before the revoke, not after it", func() {

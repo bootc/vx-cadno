@@ -844,8 +844,9 @@ has no `requested` series of its own.
 
 On the SQL, etcd and Redis backends the serial and validity times come from the
 certificate index, and a stored certificate is read only for a subject the index
-has no usable row for. The filesystem backend has no index and reads every
-certificate on every scrape
+has no usable row for. A row that a failed renewal left is not usable, so the
+certificate in use is reported. The filesystem backend has no index and reads
+every certificate on every scrape
 ([why](development/design-notes.md#certificate-index-reads-on-scrape)). Either
 way the `state` comes from the CRL.
 
@@ -856,10 +857,8 @@ The values and labels are the same on both paths, except in these cases:
   the new one. The indexed backends therefore report its serial and validity,
   while the filesystem backend reports the predecessor, until a later issuance
   for the subject is stored.
-- Briefly around a write. A renewal whose certificate is stored and whose row is
-  not yet written is reported under its predecessor's serial until the row lands,
-  as `certificate_statuses` reports it. A certificate cleaned while a gather runs
-  can appear in that one scrape.
+- Briefly around a write. A certificate renewed or cleaned while a gather runs
+  can appear as it was before in that one scrape.
 
 ### Managed certificates
 
@@ -945,16 +944,18 @@ signed.
 
 It is a gauge of the latest outcome rather than a count of failures because of
 what happens after the first one. That failure starts no backoff, so the next
-pass retries. From the second consecutive failed store write, vx-cadno withholds
-the entry's passes (15m, then 30m, doubling to a cap of 24h, cleared outright by
-any successful write). A counter would therefore rise once and then sit flat for
+pass retries. From the second consecutive failed store write, in the entry's own
+store or in vx-cadno's when it stores the certificate, vx-cadno withholds the
+entry's passes (15m, then 30m, doubling to a cap of 24h, cleared outright by any
+successful write). A counter would therefore rise once and then sit flat for
 up to a day while the entry was still broken. A withheld pass leaves the gauge
 at `1`.
 
 Any other failure (a read, a lock, a signature) is retried on every pass, so for
-those the gauge clears as soon as a pass succeeds. Each failed write leaves one
-revoked serial on the CRL until that certificate's `NotAfter` ([why vx-cadno
-backs off](development/design-notes.md#backoff-after-failed-store-writes)).
+those the gauge clears as soon as a pass succeeds. Each failed write to the
+entry's own store leaves one revoked serial on the CRL until that certificate's
+`NotAfter`, and each failed write to vx-cadno's leaves one inventory entry ([why
+vx-cadno backs off](development/design-notes.md#backoff-after-failed-store-writes)).
 
 ```promql
 vx_cadno_managed_certificate_reconcile_failing == 1

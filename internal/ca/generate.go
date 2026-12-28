@@ -115,6 +115,10 @@ type GenerateOptions struct {
 	// but it means the cadir accumulates keys for revoked certificates and
 	// needs external cleanup. See issue #188's neighbourhood for the wider
 	// question of what the cadir owns.
+	//
+	// The key is saved before the certificate is issued. If saving fails,
+	// nothing is issued; if issuing then fails, the key stays until the next
+	// call for the subject overwrites it.
 	RetainPrivateKeyInStorage bool
 
 	// EmitKey, when set, receives the freshly generated private key in PEM form
@@ -343,46 +347,13 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 			return err
 		}
 
-		certPEM, err := c.issueLeafLocked(ctx, subject,
-			pkix.Name{CommonName: subject}, key.Public(),
-			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL)
-		if err != nil {
-			if replacing {
-				return c.replacementFailed(subject, err)
-			}
-			return err
-		}
-
-		for _, g := range opts.AuthGrants {
-			// SECURITY: an authorisation grant is the most privileged thing this
-			// CA issues. Logged here rather than at the call site so it is
-			// recorded whoever reaches this seam, and immediately after
-			// issueLeafLocked rather than at the end of the closure so no later
-			// step can return early and lose the record. By this point the
-			// certificate is signed, its serial allocated and its inventory row
-			// written; the SavePrivateKey rollback below deletes the certificate
-			// blob but neither the serial nor the row, so a grant logged only at
-			// the end would leave that issuance with no trace outside the DER.
-			// NIST 800-53: AC-6 (Least Privilege), AU-2 (Event Logging)
-			slog.Warn("Issued certificate carrying a Puppet authorisation extension",
-				audit.Event(audit.CertificateAuthGrantIssued),
-				"subject", subject, "grant", g.String())
-		}
-
+		// Saved before the certificate is issued, so that a key that cannot be
+		// saved leaves nothing to undo. The other way round left a certificate
+		// that nobody had the key for whenever deleting it failed too (#921).
 		if opts.RetainPrivateKeyInStorage {
 			if err := c.Storage.SavePrivateKey(ctx, subject, keyPEM); err != nil {
-				// Clean up the just-issued certificate to avoid inconsistent state
-				// where a cert exists on disk but the corresponding private key doesn't.
-				if delErr := c.Storage.DeleteCert(ctx, subject); delErr != nil {
-					slog.Warn("Failed to clean up cert after private key save failure",
-						"subject", subject, "error", delErr)
-				}
 				saveErr := fmt.Errorf("failed to save private key for %s: %w", subject, err)
 				if replacing {
-					// The rollback above leaves the subject with no certificate
-					// at all, while its predecessor is already on the CRL. That
-					// is the state the caller most needs told about, and the
-					// raw save error does not mention it.
 					return c.replacementFailed(subject, saveErr)
 				}
 				return saveErr
@@ -396,11 +367,37 @@ func (c *CA) GenerateWithOptions(ctx context.Context, subject string, opts Gener
 				"subject", subject, "path", c.Storage.PrivateKeyPath(subject))
 		}
 
+		certPEM, err := c.issueLeafLocked(ctx, subject,
+			pkix.Name{CommonName: subject}, key.Public(),
+			subjectAltNames{DNSNames: dnsNames}, extraExtensions, nil, opts.TTL)
+		if err == nil || errors.Is(err, errRecordedNotStored) {
+			for _, g := range opts.AuthGrants {
+				// SECURITY: an authorisation grant is the most privileged thing this
+				// CA issues. Logged here rather than at the call site so it is
+				// recorded whoever reaches this seam, and immediately after
+				// issueLeafLocked rather than at the end of the closure so no later
+				// step can return early and lose the record. One that is in the
+				// inventory and could not be stored is recorded too.
+				// NIST 800-53: AC-6 (Least Privilege), AU-2 (Event Logging)
+				slog.Warn("Issued certificate carrying a Puppet authorisation extension",
+					audit.Event(audit.CertificateAuthGrantIssued),
+					"subject", subject, "grant", g.String())
+			}
+		}
+		if err != nil {
+			if replacing {
+				return c.replacementFailed(subject, err)
+			}
+			return err
+		}
+
 		// A pending CSR for this subject would otherwise survive and stay
 		// signable, yielding a second certificate for a name that already has
 		// one. The old implementation destroyed it as a side effect of
 		// overwriting the CSR slot with its own; do it deliberately instead.
-		switch err := c.Storage.DeleteCSR(ctx, subject); {
+		finishCtx, cancelFinish := finishContext(ctx)
+		defer cancelFinish()
+		switch err := c.Storage.DeleteCSR(finishCtx, subject); {
 		case err == nil:
 			slog.Debug("Removed pending CSR superseded by generation", "subject", subject)
 		case !errors.Is(err, fs.ErrNotExist):

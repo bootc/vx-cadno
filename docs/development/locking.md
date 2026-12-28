@@ -485,6 +485,20 @@ still guarantees nothing across replicas.
     [Revocations go before background
     work](locking/tiers.md#revocations-go-before-background-work).
 
+14. **Record a certificate before you store it, and finish once it is signed.**
+    `issueLeafLocked` and `importCertificateLocked` write the inventory entry
+    and then the certificate, so an interruption never leaves a certificate that
+    is served and not listed, and there is nothing to roll back under the locks
+    ([#921](https://github.com/voxpupuli/vx-cadno/issues/921)).
+
+    What follows a signature runs on `finishContext`: the caller's deadline,
+    without its cancellation, so a client that disconnects cannot stop an
+    issuance between two writes. It adds nothing to how long a lock is held,
+    because the deadline is still `LockTimeout` from when the caller started.
+    The managed certificate path writes to the entry's own store on it as well.
+    Derive it after the wait for a signing slot, which has to end when the
+    client goes, and outside any `crl` closure, as rule 13 requires.
+
 ## Known gaps
 
 Where the locking falls short of the rules, and why each case is accepted. See

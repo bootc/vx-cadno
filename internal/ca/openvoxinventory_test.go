@@ -223,13 +223,15 @@ var _ = Describe("A filesystem inventory written by OpenVox Server", func() {
 			"the surviving line must still be OpenVox Server's, byte for byte")
 	})
 
-	It("refuses to import a certificate OpenVox Server already recorded", func() {
+	It("imports a certificate OpenVox Server recorded and did not store, without a second line", func() {
 		leaf := issuedByOVS(2, "agent.example.com", lastYear, nextYear, false)
 		Expect(myCA.Init(ctx)).To(Succeed())
 
+		Expect(store.CertExists(ctx, "agent.example.com")).To(BeFalse(), "precondition")
 		_, err := myCA.ImportCertificate(ctx, "agent.example.com",
 			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
-		Expect(err).To(MatchError(ca.ErrSerialExists))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.CertExists(ctx, "agent.example.com")).To(BeTrue())
 		inv, err := store.ReadInventory(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Count(string(inv), "\n")).To(Equal(1), "no second line for the same serial")
