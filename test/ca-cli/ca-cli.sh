@@ -189,6 +189,15 @@ expect_refused() {
         || fail "  because vx-cadno refused it" "the command said: $CA_OUT"
 }
 
+# expect_not_found checks the other cause, that vx-cadno has nothing under the
+# name. The command says this only for a 404; for any other answer it prints the
+# code instead.
+expect_not_found() {  # what-is-missing
+    [[ "$CA_OUT" == *"Could not find $1 for nobody"* ]] \
+        && pass "  because vx-cadno has none" \
+        || fail "  because vx-cadno has none" "the command said: $CA_OUT"
+}
+
 # expect_listed compares everything the command listed, so that a name in the
 # wrong section, or one that should not be there, fails as well as a missing one.
 expect_listed() {  # what want ("state name" lines, sorted)
@@ -279,6 +288,7 @@ expect_exit "sign --all with nothing waiting" 24
 
 ca sign --certname nobody
 expect_exit "sign for a name with no request" 1
+expect_not_found "certificate request"
 
 # -- revoke ----------------------------------------------------------------------
 _serial=$(serial one)
@@ -294,6 +304,7 @@ expect_state requested waiting
 
 ca revoke --certname nobody
 expect_exit "revoke for a name with no certificate" 1
+expect_not_found "certificate"
 
 ca list --all
 expect_exit "list --all" 0
@@ -323,6 +334,7 @@ expect_state none waiting
 
 ca clean --certname nobody
 expect_exit "clean for a name vx-cadno does not have" 1
+expect_not_found "files to clean"
 
 # -- generate --------------------------------------------------------------------
 ca generate --certname made-1,made-2
