@@ -76,12 +76,26 @@ while the other server's CA is still enabled can put two programs on one CA
 directory, and on EL nothing stops the `systemctl enable --now` below from doing
 that.
 
-Otherwise, install it:
+Otherwise, install it. The two packages differ in whether installing also starts
+the service, because each follows its distribution's convention.
+
+**Debian and Ubuntu:** `apt install` also enables and starts vx-cadno, which
+creates the CA certificate and key, so there is no second command. Where
+`policy-rc.d` forbids starting daemons, as in a container image, it is enabled
+but not started. On a host that already holds a CA or has OpenVox Server
+installed, it is neither enabled nor started. The package may first ask which
+name to issue this host's certificate under (debconf):
 
 ```console
-$ sudo apt install ./vx-cadno_<version>-1_amd64.deb   # Debian, Ubuntu: installs and starts
-$ sudo dnf install ./vx-cadno-<version>-1.x86_64.rpm  # EL: installs only
-$ sudo systemctl enable --now vx-cadno                # EL: creates the CA certificate and key, and starts
+$ sudo apt install ./vx-cadno_<version>-1_amd64.deb
+```
+
+**EL:** `dnf install` does not start vx-cadno, and by default does not enable it.
+Do both yourself; starting it creates the CA certificate and key:
+
+```console
+$ sudo dnf install ./vx-cadno-<version>-1.x86_64.rpm
+$ sudo systemctl enable --now vx-cadno
 ```
 
 Check that it answers:
@@ -94,14 +108,6 @@ The packages install the binaries, a unit rendered
 for `/usr/bin`, a working `/etc/vx-cadno/config.yaml`, and a `Type=oneshot`
 that provisions vx-cadno the first time the service starts, with no
 configuration to write first.
-
-Each follows its distribution's convention. On
-Debian and Ubuntu, `apt install` enables and starts it, so vx-cadno is serving
-when the install returns. The package may first ask which name to issue this
-host's certificate under (debconf). The service does not start where `policy-rc.d` forbids
-it, or on a host that already holds a CA or has OpenVox Server installed. On EL, `dnf
-install` installs and nothing else; `systemctl enable --now vx-cadno` creates
-the CA certificate and key.
 
 Both packages create the `puppet`
 service account and use the OpenVox or Puppet layout
